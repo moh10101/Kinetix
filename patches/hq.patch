@@ -1,0 +1,278 @@
+diff --git a/README.md b/README.md
+index aee1b70..4ef9e50 100644
+--- a/README.md
++++ b/README.md
+@@ -8,13 +8,13 @@ Use the **Kinetix-Windows-x64.zip** binary release when available. Extract every
+ 
+ | Play preset | Base cap | Frame generation | Upscaler |
+ |---|---:|---|---|
+-| Kinetix 50 | 50 | Off | Balanced |
+-| Kinetix 45 | 45 | 2x, 90 displayed FPS target | Balanced |
++| Kinetix 50 | 50 | Off | Quality |
++| Kinetix 45 | 45 | 2x, 90 displayed FPS target | Quality |
+ | Best Quality | 30 | 2x | Quality |
+ | Pure 30 | 30 | Off | Quality |
+-| Max Visuals | 30 | 2x | Quality, Series X |
++| Max Visuals | 45 | 2x | Quality, Series X |
+ 
+-The two higher caps are experimental. Test a warm-cache route with frame generation off first. Compare the F9 and F11 overlays, 1% lows and frame times. More than 33.33 ms per base frame misses the 30 FPS target. No minimum frame rate is guaranteed. High GI is experimental. DLSS is selected for detected RTX adapters, with FSR for other GPUs. Hardware and installed runtimes determine available options. The runner prefers a compatible discrete GPU and checks device identity. Integrated graphics may be selected if no compatible dedicated adapter is available. The 8 GiB RAM warning and VRAM estimate are advisory.
++The two higher caps are experimental. Test a warm-cache route with frame generation off first. Compare the F9 performance readings, 1% lows and frame times. More than 33.33 ms per base frame misses the 30 FPS target. No minimum frame rate is guaranteed. High GI is experimental. DLSS is selected for detected RTX adapters, with FSR for other GPUs. Hardware and installed runtimes determine available options. The runner prefers a compatible discrete GPU and checks device identity. Integrated graphics may be selected if no compatible dedicated adapter is available. The 8 GiB RAM warning and VRAM estimate are advisory.
+ 
+ Kinetix keeps the existing Windows data location and uses a separate kinetix-config.json for launcher preferences. It can read prior launcher settings on first run. The game still uses shared settings in the chosen data folder. Check the data path for older portable installations. Use Restore graphics to revert the last preset for that profile. The upstream self-updater is disabled. Use a matching Kinetix launcher and runner together.
+ 
+diff --git a/START-HERE.txt b/START-HERE.txt
+index f762825..fc66bb3 100644
+--- a/START-HERE.txt
++++ b/START-HERE.txt
+@@ -1,17 +1,52 @@
+-KINETIX  /  Windows x64  /  Community edition 0.7.7
++KINETIX HQ  /  Windows x64  /  Community edition 0.7.7
+ 
+-1. Extract the entire release ZIP into a new writable folder.
+-2. Double-click Kinetix.exe. Keep KinetixCore.exe and shader-replace beside it.
+-3. Select your own game folder. In System, install missing runtimes and prepare shaders.
+-4. On Play choose Kinetix 50 for base frames or Kinetix 45 for 2x frame generation.
++FIRST RUN
++1. Plug in your laptop. Extract the ENTIRE player ZIP to a new writable folder
++   on a local SSD, for example C:\Games\Kinetix-HQ. Keep your old folder.
++   Keep KinetixCore.exe, the DLLs and shader-replace beside Kinetix.exe.
++2. Double-click Kinetix.exe. No compiler is required. Windows x64, WebView2,
++   compatible D3D12 hardware and drivers are required. The game and proprietary
++   runtimes are separate. Runtime setup may need an internet connection.
++3. Select your own game folder containing game_scarlett_master.exe.
++   Check Settings > Folders before launching. If the existing data location is
++   unexpected, stop and verify it. Leave saves in place. Do not overwrite them.
++4. Open System. Under Recommended for your GPU, install missing recommended
++   components. Check that the detected GPU is the dedicated RTX. If needed,
++   select High performance for KinetixCore.exe in Windows graphics settings.
++5. On Play, check available system RAM. Aim for 8 GiB or more before launch.
++   Close heavy apps if below that. Leave the Windows page file system-managed.
++   The VRAM bar is an estimate. Leave some headroom for Windows and displays.
++6. Select Kinetix 50 · Base to check real rendering speed first. For everyday
++   play on 16 GB, try Kinetix 45 · 2× FG. Both use Series S, 1080p, Quality
++   upscaling, full textures, High GI, 85% draw and 70% crowds and traffic.
++   Use Restore graphics to undo a preset before trying another.
++7. In Settings > Advanced, choose Full shader preparation. From the arrow
++   beside Play, select Prepare & play. Or use Prepare shaders only, wait for
++   completion, then Play. The first pass can take a while. Keep the cache.
++   Full does more work up front. Balanced uses past play history for shorter
++   preparation. Fast can leave more compilation for gameplay.
++8. On later launches use Play. The launcher closes after starting the game.
++   Reopen Kinetix.exe to change presets after exiting the game.
+ 
+-Use the 30 FPS quality preset if you cannot maintain the higher targets.
+-FPS numbers are caps and estimates. Performance depends on your PC and scene.
+-For existing installations, verify the detected data folder before playing.
+-Do not copy over saves or clear caches for a first run. A fresh shader build takes time.
++CHECK PERFORMANCE
++Press F9 for performance readings. F10 opens settings. F11 dismisses the
++performance advisor. Alt+Enter switches display mode. Test the same busy road
++twice with FG off. Include turns and fast driving. Compare the second pass
++with the first. Measure startup separately from gameplay.
++50 FPS = 20 ms per rendered frame. 45 = 22.2 ms. 40 = 25 ms. 30 = 33.3 ms.
++A frame above 33.3 ms misses the 30 FPS goal. Caps cannot guarantee minimums.
+ 
+-Windows x64, compatible D3D12 hardware, supported drivers and WebView2 are required.
+-The game and proprietary runtimes are not bundled. An Internet connection may be
+-needed for runtime setup. No Rust, Node or compiler is needed to run this release.
++TUNING
++- Stable at 45? Select Kinetix 45 and 2x DLSS FG for up to about 90 displayed
++  FPS at that base. Try 3x if supported. Generated frames do not speed up
++  game logic or fix stalls. Try XeSS if available for distracting shimmer.
++- Max Visuals uses Series X, 100% draw and densities and a 45 FPS target.
++  This needs more memory. Return to Series S first if it stutters.
++- If the GPU is saturated, try Balanced upscaling. In busy CPU-heavy scenes,
++  reduce crowds and traffic. High GI is experimental. Lower it if needed.
++- For steadier timing try Best Quality at 30 with 2x FG or Pure 30 without FG.
++  Avoid clearing shaders routinely. After a cache reset, prepare again.
++- For launch problems, check System, game folder, runtimes and shader files.
++  Never delete saves to troubleshoot. No FPS or memory limit is guaranteed.
+ 
+ Based on VODKA by skuza and earlier contributors. See UPSTREAM.md and LICENSE.
+diff --git a/apps/larp/src/translate/prepare.rs b/apps/larp/src/translate/prepare.rs
+index 8b19402..3ff5b84 100644
+--- a/apps/larp/src/translate/prepare.rs
++++ b/apps/larp/src/translate/prepare.rs
+@@ -480,8 +480,8 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
+     // an excessive --jobs value by the number of containers in advance.
+     let amd = emit::host_is_amd();
+     let threads = worker_threads(jobs, logical, pipelines, amd, |n| n).min(logical.max(24));
+-    let threads = larp_gpu::pipeline::offline_pool_size(threads);
+-    let slots = || larp_gpu::pipeline::compile_budget(threads);
++    let threads = larp_gpu::pipeline::preparation_pool_size(threads);
++    let slots = || larp_gpu::pipeline::preparation_budget(threads);
+     let queue = Queue::default();
+     let stats = Mutex::new(Stats::default());
+     // A failed stub pair does not identify a failing gameplay pipeline.
+diff --git a/crates/larp-gpu/src/mips.rs b/crates/larp-gpu/src/mips.rs
+index 0441717..c804db5 100644
+--- a/crates/larp-gpu/src/mips.rs
++++ b/crates/larp-gpu/src/mips.rs
+@@ -2648,7 +2648,13 @@ impl Store {
+             self.trim_to_limit(frame);
+             return;
+         };
+-        self.limit = kept_limit(f.target(), kept_cap());
++        let cap = kept_cap();
++        self.limit = kept_limit(f.target(), cap);
++        if cap.is_none() {
++            // Shrink the reuse pool gradually as the local memory budget fills.
++            let slack = f.target().saturating_sub(f.used.saturating_add(f.reserve()));
++            self.limit = self.limit.min((slack / 2).max(128 << 20));
++        }
+         self.trim_to_limit(frame);
+         let going: u64 = self.going.iter().map(|g| g.2).sum();
+         let asked = f.used.saturating_add(f.reserve()).saturating_sub(f.target());
+diff --git a/crates/larp-gpu/src/pipeline.rs b/crates/larp-gpu/src/pipeline.rs
+index 897ddc0..aa4cc7d 100644
+--- a/crates/larp-gpu/src/pipeline.rs
++++ b/crates/larp-gpu/src/pipeline.rs
+@@ -1412,6 +1412,40 @@ pub fn offline_pool_size(requested: usize) -> usize {
+     if matches!(make::total_ram_gib(), Some(0..=16)) { requested.min(4) } else { requested }
+ }
+ 
++/// Allow a short burst during offline preparation only. Recheck headroom
++/// before each admission so the pool can shrink while the cache builds.
++pub fn preparation_pool_size(requested: usize) -> usize {
++    match make::total_ram_gib() {
++        Some(15..=16) => preparation_budget(requested.min(6)).0,
++        Some(0..=14) => requested.min(4),
++        _ => requested,
++    }
++}
++
++/// Admission limit for the offline preparation queue.
++pub fn preparation_budget(max: usize) -> (usize, Option<MemoryLimit>) {
++    let sample = make::avail_memory_headroom();
++    let (slots, reason) = budget_for(max, sample);
++    if max > 6 {
++        return (slots, reason);
++    }
++    let allowed = preparation_slots(slots, sample);
++    (allowed, reason.or_else(|| sample.filter(|_| allowed < max).map(MemoryLimit::tighter)))
++}
++
++fn preparation_slots(slots: usize, sample: Option<(u64, u64)>) -> usize {
++    let free = sample.map_or(0, |(commit, phys)| commit.min(phys));
++    slots.min(if free >= 10 << 30 { 6 } else if free >= 6 << 30 { 4 } else { 3 })
++}
++
++#[test]
++fn preparation_respects_both_budgets() {
++    assert_eq!(preparation_slots(6, Some((11 << 30, 10 << 30))), 6);
++    assert_eq!(preparation_slots(6, Some((8 << 30, 11 << 30))), 4);
++    assert_eq!(preparation_slots(4, Some((9 << 30, 5 << 30))), 3);
++    assert_eq!(preparation_slots(1, None), 1);
++}
++
+ /// How many of `max` threads compiling host pipelines may compile at once
+ /// with the available commit and physical memory (`make::effective_compile_slots`):
+ /// for an offline warm of the cache, by the same line a run's bulk
+diff --git a/crates/larp-gpu/src/pipeline/make.rs b/crates/larp-gpu/src/pipeline/make.rs
+index b4b05ea..2cdc326 100644
+--- a/crates/larp-gpu/src/pipeline/make.rs
++++ b/crates/larp-gpu/src/pipeline/make.rs
+@@ -3273,7 +3273,14 @@ fn worker_plan(
+     recover: bool,
+ ) -> WorkerPlan {
+     let limits = worker_limits(logical, ram_gib, asked, cap);
+-    let (steady, initial) = if asked.is_some() { limits } else { fit_to_free_ram(limits, avail_phys) };
++    let (steady, initial) = if matches!(ram_gib, Some(0..=16)) {
++        // Leave room for Windows and concurrent game loading on small machines.
++        fit_to_free_ram(limits, avail_phys.map(|free| free.saturating_sub(2 << 30)))
++    } else if asked.is_some() {
++        limits
++    } else {
++        fit_to_free_ram(limits, avail_phys)
++    };
+     WorkerPlan {
+         // Never let reserve threads raise the retirement threshold.
+         steady: in_world.map_or(steady, |n| n.clamp(1, initial.max(1))),
+diff --git a/launcher/src-tauri/src/platform/windows/launch.rs b/launcher/src-tauri/src/platform/windows/launch.rs
+index 3e6be7b..cb81a87 100644
+--- a/launcher/src-tauri/src/platform/windows/launch.rs
++++ b/launcher/src-tauri/src/platform/windows/launch.rs
+@@ -42,7 +42,7 @@ impl LaunchContext {
+             .env("LARP_HITCH_MS", "0")
+             .env("LARP_DEPTH_OF_FIELD", "0")
+             .env("LARP_THIN_THREADS", threads.to_string())
+-            .env("LARP_THIN_TRACE_MS", "30")
++            .env("LARP_THIN_TRACE_MS", "0")
+             .arg("run")
+             .arg(c.paths.game_dir.join(GAME_EXE))
+             .arg("--execute");
+diff --git a/launcher/src-tauri/src/process/tests_contract.rs b/launcher/src-tauri/src/process/tests_contract.rs
+index f3ea688..ee682fd 100644
+--- a/launcher/src-tauri/src/process/tests_contract.rs
++++ b/launcher/src-tauri/src/process/tests_contract.rs
+@@ -66,7 +66,7 @@ fn play() -> Env {
+         ("LARP_DEPTH_OF_FIELD", "0"),
+         ("LARP_THIN_THREADS", ["1", "2", "3", "4", "5", "6"][std::thread::available_parallelism()
+             .map_or(4, usize::from).saturating_sub(2).clamp(1, 6) - 1]),
+-        ("LARP_THIN_TRACE_MS", "30"),
++        ("LARP_THIN_TRACE_MS", "0"),
+         ("LARP_DS_TRIGGER_STRENGTH", "strong"),
+         ("LARP_LAZY_PIPELINES", "0"),
+         ("LARP_MNK_BINDINGS", "@/game $ 雪/bindings.ini"),
+diff --git a/launcher/src/graphics-presets.ts b/launcher/src/graphics-presets.ts
+index 311925f..c9bb5dc 100644
+--- a/launcher/src/graphics-presets.ts
++++ b/launcher/src/graphics-presets.ts
+@@ -47,12 +47,11 @@ function laptopPresets() {
+     { id: 'max', label: 'Max Visuals (Series X)' },
+   ].map(({ id, label }) => {
+     const max = id === 'max'
+-    const fast = id === 'fast' || id === 'smooth'
+-    const cap = id === 'fast' ? '50' : id === 'smooth' ? '45' : '30'
++    const cap = id === 'fast' ? '50' : (id === 'smooth' || max) ? '45' : '30'
+     const generation = id === 'fast' || id === 'pure' ? 'off' : '2x'
+     const density = max ? '100%' : '70%'
+     const settings: Values = {
+-      upscaler: provider, upscaler_mode: fast ? 'balanced' : 'quality', upscaler_sharpener: 'rcas', upscaler_sharpening: '0.3',
++      upscaler: provider, upscaler_mode: 'quality', upscaler_sharpener: 'rcas', upscaler_sharpening: '0.3',
+       frame_rate: cap, frame_generation: generation,
+       frame_generator: provider, reflex: rtx ? 'boost' : 'off', texture_detail: 'full',
+       global_illumination_quality: 'high', ray_reconstruction: 'off', neural_rendering: 'off',
+@@ -61,10 +60,10 @@ function laptopPresets() {
+     }
+     const launch = {
+       console: max ? 'series-x' : 'series-s', resolution: '1920x1080',
+-      rt: 'off', asyncCompute: true, allowTearing: false, useMfgUnlocker: rtx,
++      rt: 'off', asyncCompute: true, allowTearing: false, lazyPipelines: false, useMfgUnlocker: rtx,
+     }
+     const description = [max ? 'Series X' : 'Series S', '1080p', provider.toUpperCase(),
+-      fast ? 'Balanced' : 'Quality', 'High GI (experimental)',
++      'Quality', 'High GI (experimental)',
+       generation === 'off' ? cap + ' FPS target' : cap + ' → ' + Number(cap) * 2 + ' FPS target'].join(' · ')
+     return { id, label, description, launch, settings }
+   })
+diff --git a/launcher/tests/laptop.test.mjs b/launcher/tests/laptop.test.mjs
+index 88a20c5..abf7729 100644
+--- a/launcher/tests/laptop.test.mjs
++++ b/launcher/tests/laptop.test.mjs
+@@ -30,7 +30,7 @@ for (const [id, fg, scale] of [['hq', '2x', '85%'], ['pure', 'off', '85%'], ['ma
+     const { state, applyGraphicsPreset } = fixture()
+     applyGraphicsPreset(id)
+     assert.equal(state.values.frame_generation, fg)
+-    assert.equal(state.values.frame_rate, '30')
++    assert.equal(state.values.frame_rate, id === 'max' ? '45' : '30')
+     assert.equal(state.values.draw_scale, scale)
+     assert.equal(state.values.texture_detail, 'full')
+     assert.equal(state.values.upscaler_sharpener, 'rcas')
+@@ -38,6 +38,7 @@ for (const [id, fg, scale] of [['hq', '2x', '85%'], ['pure', 'off', '85%'], ['ma
+     assert.equal(state.values.crowd_density, id === 'max' ? '100%' : '70%')
+     assert.equal(state.values.traffic_density, state.values.crowd_density)
+     assert.equal(state.config.launch.asyncCompute, true)
++    assert.equal(state.config.launch.lazyPipelines, false)
+     assert.equal(state.config.launch.allowTearing, false)
+     assert.equal(state.values.reflex, 'boost')
+     for (const key of ['motion_blur', 'depth_of_field', 'aim_vignette', 'dark_edges',
+@@ -85,7 +86,7 @@ for (const [gpu, provider] of [['NVIDIA GeForce RTX 4070', 'dlss'], ['AMD Radeon
+       assert.equal(f.state.values.frame_generation, generation)
+       assert.equal(f.state.values.frame_generator, provider)
+       assert.equal(f.state.values.upscaler, provider)
+-      assert.equal(f.state.values.upscaler_mode, 'balanced')
++      assert.equal(f.state.values.upscaler_mode, 'quality')
+       assert.equal(f.state.values.texture_detail, 'full')
+       assert.equal(f.state.config.launch.useMfgUnlocker, provider === 'dlss')
+       assert.equal(f.state.config.paths.dataDir, 'fixture')
