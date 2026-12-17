@@ -40,6 +40,7 @@ jobs:
           $alias = 'type SelectedDevice = (ID3D12Device, IDXGIAdapter1, DXGI_ADAPTER_DESC1);'
           [IO.File]::WriteAllText($hostFile, $code.Replace($marker, $alias + [Environment]::NewLine + $marker))
           $patch = Join-Path $PWD 'patches/hq.patch'
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
           $work = Join-Path $env:RUNNER_TEMP 'hq-source'
           Move-Item Kinetix $work
           git -C $work -c core.autocrlf=false apply --whitespace=error $patch
