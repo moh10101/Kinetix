@@ -33,6 +33,14 @@ jobs:
           } finally { $zip.Dispose() }
           if ((Get-FileHash Kinetix-source.zip).Hash -ne 'd0b358845c27f92527fb336922f13c2c90b9f127e9c6dd9f486d0e4c40c32649') { throw 'Source checksum mismatch' }
           Expand-Archive Kinetix-source.zip -DestinationPath .
+          $hostFile = Join-Path $PWD 'Kinetix/crates/larp-gpu/src/host.rs'
+          $code = [IO.File]::ReadAllText($hostFile)
+          $marker = 'fn select_device(usage: HostUse)'
+          if (!$code.Contains($marker)) { throw 'Unexpected GPU source' }
+          $alias = 'type SelectedDevice = (ID3D12Device, IDXGIAdapter1, DXGI_ADAPTER_DESC1);'
+          [IO.File]::WriteAllText($hostFile, $code.Replace($marker, $alias + [Environment]::NewLine + $marker))
+          tar.exe -a -cf Kinetix-fixed-source.zip Kinetix
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Prepare build tools
         working-directory: Kinetix
         run: |
@@ -61,5 +69,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Kinetix-corresponding-source
-          path: Kinetix-source.zip
+          path: Kinetix-fixed-source.zip
           if-no-files-found: error
