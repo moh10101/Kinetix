@@ -1,0 +1,37 @@
+name: Number Kinetix releases
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/number-kinetix.yml']
+permissions:
+  contents: write
+jobs:
+  number:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Rename existing releases and check downloads
+        shell: bash
+        run: |
+          set -euo pipefail
+          rename_release() {
+            local old=$1 new=$2 edition=$3 latest=$4
+            local api="repos/$GH_REPO/releases"
+            if ! gh api "$api/tags/$new" > current.json 2>/dev/null; then
+              gh api "$api/tags/$old" > current.json
+              jq -e --arg zip "Kinetix-$edition-Windows-x64.zip" 'any(.assets[]; .name==$zip)' current.json
+              jq --arg old "$old" --arg tag "$new" --arg name "Kinetix $new" --arg edition "$edition" --arg target "$GITHUB_SHA" --arg latest "$latest" '{
+                tag_name:$tag, target_commitish:$target, name:$name, make_latest:$latest,
+                body:("**"+$edition+" edition · Based on VODKA 0.7.7**\n\n"+(.body | split($old) | join($tag) | sub("The release tag identifies the publishing workflow snapshot."; "The release tag records Kinetix numbering. The included runner reports the upstream version 0.7.7.")))
+              }' current.json > update.json
+              gh api --method PATCH "$api/$(jq -r .id current.json)" --input update.json --silent
+            fi
+            gh api "$api/tags/$new" | jq -e --arg n "Kinetix $new" 'select(.name==$n and .draft==false and (.assets|length)==3) | .html_url'
+            gh release download "$new" -D "$edition"
+            (cd "$edition" && sha256sum -c "$edition-SHA256SUMS.txt")
+          }
+          rename_release v0.7.7-original v1.00 Original false
+          rename_release v0.7.7-hq v1.01 HQ true
+          gh api "repos/$GH_REPO/releases/latest" --jq .tag_name | grep -Fx v1.01
