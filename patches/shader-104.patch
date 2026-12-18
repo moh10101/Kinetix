@@ -1,0 +1,106 @@
+diff --git a/START-HERE.txt b/START-HERE.txt
+index 1b5b6f3..e7414e6 100644
+--- a/START-HERE.txt
++++ b/START-HERE.txt
+@@ -1,8 +1,8 @@
+-KINETIX  /  Windows x64  /  v1.03 (VODKA 0.7.7)
++KINETIX  /  Windows x64  /  v1.04 (VODKA 0.7.7)
+ 
+ FIRST RUN
+ 1. Plug in your laptop. Extract the ENTIRE player ZIP to a new writable folder
+-   on a local SSD, for example C:\Games\Kinetix-v1.03. Keep your old folder.
++   on a local SSD, for example C:\Games\Kinetix-v1.04. Keep your old folder.
+    Keep KinetixCore.exe, the DLLs and shader-replace beside Kinetix.exe.
+ 2. Double-click Kinetix.exe. No compiler is required. Windows x64, WebView2,
+    compatible D3D12 hardware and drivers are required. The game and proprietary
+diff --git a/launcher/src-tauri/Cargo.toml b/launcher/src-tauri/Cargo.toml
+index 0fa1d06..d0e4dc3 100644
+--- a/launcher/src-tauri/Cargo.toml
++++ b/launcher/src-tauri/Cargo.toml
+@@ -13,6 +13,7 @@ lto = "fat"
+ codegen-units = 1
+ 
+ [build-dependencies]
++sha2 = "0.10"
+ tauri-build = { version = "2", features = [] }
+ 
+ [dependencies]
+diff --git a/launcher/src-tauri/build.rs b/launcher/src-tauri/build.rs
+index af11dbd..04aa2de 100644
+--- a/launcher/src-tauri/build.rs
++++ b/launcher/src-tauri/build.rs
+@@ -44,6 +44,27 @@ fn emit_shipped_shaders() {
+         }
+     }
+     code.push_str("];\n");
++    // Compile the release fingerprint into the launcher. Never read a digest
++    // from the player's writable shader directory at runtime.
++    println!("cargo:rerun-if-env-changed=KINETIX_SHADER_OUTPUT");
++    if let Some(root) = env::var_os("KINETIX_SHADER_OUTPUT") {
++        use sha2::{Digest, Sha256};
++        let root = PathBuf::from(root);
++        names.retain(|name| name.rsplit_once('.').is_some_and(|(stem, _)| !RETIRED.contains(&stem)));
++        names.push("nvidia-od/191ecaed66eea3b1.compute.dxil".into());
++        names.sort();
++        let mut hash = Sha256::new();
++        for name in names {
++            let file = root.join(&name);
++            println!("cargo:rerun-if-changed={}", file.display());
++            let bytes = fs::read(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
++            assert!((1..=16 * 1024 * 1024).contains(&bytes.len()), "Invalid size for {name}");
++            hash.update(name.as_bytes());
++            hash.update([0]);
++            hash.update(Sha256::digest(bytes));
++        }
++        println!("cargo:rustc-env=KINETIX_PACK_DIGEST={:x}", hash.finalize());
++    }
+     fs::write(out_dir.join("shipped_shaders.rs"), code).unwrap();
+ }
+ 
+diff --git a/launcher/src-tauri/src/pcsetup.rs b/launcher/src-tauri/src/pcsetup.rs
+index f17ce58..9e4f4fa 100644
+--- a/launcher/src-tauri/src/pcsetup.rs
++++ b/launcher/src-tauri/src/pcsetup.rs
+@@ -28,11 +28,12 @@ include!(concat!(env!("OUT_DIR"), "/shipped_shaders.rs"));
+ 
+ pub(crate) const SHADOW_OD: &str = "nvidia-od/191ecaed66eea3b1.compute.dxil";
+ 
+-// The published v0.7.2 pack is unchanged in v0.7.3. Pin one digest over
+-// the sorted release manifest (name, NUL, binary SHA-256), including the
+-// guarded variant. Regenerate with bundled_shader_fingerprint when shipping
+-// changed replacements. Launcher-only builds never read Cargo's DXC outputs.
+-const SHADER_PACK_SHA256: &str = "0fa6e8f72eff21e413135767c7817a0e5c7a4218c5299b8c17e45dd4eca0fbd5";
++// Full release builds compute this from the exact compiled pack.
++// Standalone builds default to the verified Windows v1.03 pack.
++const SHADER_PACK_SHA256: &str = match option_env!("KINETIX_PACK_DIGEST") {
++    Some(digest) => digest,
++    None => "07f3915c5d68e880de6e71f0bdbfbb3d0ef91cb020edb0108a7a7f7f6759e91e",
++};
+ 
+ fn shader_fingerprint(dir: &Path, names: &[&str]) -> Result<String> {
+     shader_fingerprint_with(dir, names, |_| None)
+diff --git a/launcher/src/updates.ts b/launcher/src/updates.ts
+index b291783..04277a8 100644
+--- a/launcher/src/updates.ts
++++ b/launcher/src/updates.ts
+@@ -33,7 +33,7 @@ function releaseSummary(info: UpdateInfo): string {
+ 
+ function updateMenu(): string {
+   if (state.boot.platform?.archive === 'Kinetix-Windows-x64.zip') {
+-    return `<div class="kinetix-version">Kinetix · v1.03</div>`
++    return `<div class="kinetix-version">Kinetix · v1.04</div>`
+   }
+   return `<button type="button" class="rail-update-btn" id="rail-update-btn" popovertarget="update-menu"
+       aria-label="${tx('Kinetix version')}"></button>
+diff --git a/scripts/build-release.ps1 b/scripts/build-release.ps1
+index fad175a..f39af4a 100644
+--- a/scripts/build-release.ps1
++++ b/scripts/build-release.ps1
+@@ -307,6 +307,7 @@ if ($SkipBuild) {
+         RUSTFLAGS = '-C target-cpu=x86-64'
+         CARGO_ENCODED_RUSTFLAGS = $null
+         CARGO_TARGET_DIR = $launcherTargetDir
++        KINETIX_SHADER_OUTPUT = (Join-Path $repo 'target\shader-replace')
+         VODKA_BUILD_ID = $buildId
+     } { cargo build --release --locked }
+ }
