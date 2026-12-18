@@ -1,0 +1,450 @@
+diff --git a/START-HERE.txt b/START-HERE.txt
+index fc66bb3..d662db1 100644
+--- a/START-HERE.txt
++++ b/START-HERE.txt
+@@ -1,4 +1,4 @@
+-KINETIX HQ  /  Windows x64  /  Community edition 0.7.7
++KINETIX HQ  /  Windows x64  /  v1.03 (VODKA 0.7.7)
+ 
+ FIRST RUN
+ 1. Plug in your laptop. Extract the ENTIRE player ZIP to a new writable folder
+@@ -10,9 +10,10 @@ FIRST RUN
+ 3. Select your own game folder containing game_scarlett_master.exe.
+    Check Settings > Folders before launching. If the existing data location is
+    unexpected, stop and verify it. Leave saves in place. Do not overwrite them.
+-4. Open System. Under Recommended for your GPU, install missing recommended
+-   components. Check that the detected GPU is the dedicated RTX. If needed,
+-   select High performance for KinetixCore.exe in Windows graphics settings.
++4. Open System > Graphics adapter. Select your dedicated GPU by name or
++   keep Auto. Check its video memory and install missing recommended runtimes.
++   Changing GPU brands? Reapply the Play preset to update the upscaler.
++   If a selected GPU is missing, choose Auto or another GPU before launch.
+ 5. On Play, check available system RAM. Aim for 8 GiB or more before launch.
+    Close heavy apps if below that. Leave the Windows page file system-managed.
+    The VRAM bar is an estimate. Leave some headroom for Windows and displays.
+diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
+index 101acc6..c890950 100644
+--- a/crates/larp-gpu/src/host.rs
++++ b/crates/larp-gpu/src/host.rs
+@@ -2367,9 +2367,19 @@ fn select_device(usage: HostUse) -> Result<SelectedDevice, DeviceFailure> {
+             .collect::<Vec<_>>()
+     };
+     let mut adapters = if preferred.is_some() { enumerate(true) } else { Vec::new() };
+-    if adapters.is_empty() {
+-        adapters = enumerate(false);
+-        adapters.sort_by_key(|(_, desc)| std::cmp::Reverse(desc.DedicatedVideoMemory));
++    for candidate in enumerate(false) {
++        if !adapters.iter().any(|(_, d)| d.AdapterLuid == candidate.1.AdapterLuid) {
++            adapters.push(candidate);
++        }
++    }
++    adapters.sort_by_key(|(_, desc)| std::cmp::Reverse(desc.DedicatedVideoMemory));
++    if let Ok(requested) = std::env::var("KINETIX_GPU_LUID") {
++        adapters.retain(|(_, desc)| adapter_luid(desc) == requested);
++        if adapters.is_empty() {
++            tracing::error!("Selected GPU unavailable. Choose Auto in Kinetix System.");
++            return Err(windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, "Selected GPU unavailable").into());
++        }
++        tracing::info!(luid = %requested, "Kinetix manual GPU selection");
+     }
+ 
+     let mut last_error = None;
+diff --git a/launcher/src-tauri/src/main.rs b/launcher/src-tauri/src/main.rs
+index 3c54336..901c0f7 100644
+--- a/launcher/src-tauri/src/main.rs
++++ b/launcher/src-tauri/src/main.rs
+@@ -147,8 +147,28 @@ fn available_ram_bytes() -> Option<u64> {
+ }
+ 
+ #[tauri::command]
+-async fn hardware_info() -> Reply<hardware::Hardware> {
+-    async_runtime::spawn_blocking(hardware::detect).await.map_err(|e|e.to_string())
++async fn hardware_info() -> Reply<serde_json::Value> {
++    async_runtime::spawn_blocking(|| {
++        let mut info = serde_json::json!(hardware::detect());
++        #[cfg(windows)]
++        { info["gpuChoice"] = platform::gpu_options(); }
++        info
++    }).await.map_err(|e|e.to_string())
++}
++
++#[tauri::command]
++async fn set_gpu(state: State<'_, Launcher>, id: String) -> Reply<()> {
++    #[cfg(windows)]
++    {
++        let state = state.inner().clone();
++        async_runtime::spawn_blocking(move || {
++            let _guards = begin_operation(&state, "Wait for the current operation to finish")?;
++            if state.runner.busy() { return Err("Stop the runner before changing GPUs".to_owned()); }
++            reply(platform::save_gpu(&id))
++        }).await.map_err(|e|e.to_string())?
++    }
++    #[cfg(not(windows))]
++    { let _ = (state, id); Err("Windows only".into()) }
+ }
+ 
+ #[tauri::command]
+@@ -766,6 +786,8 @@ fn startup_failure(app: &AppHandle, error: anyhow::Error) {
+ 
+ fn setup_launcher(app: &AppHandle) -> Result<()> {
+     let base = platform::base_dir(&shortcut::launcher_path(app)?, || Ok(app.path().app_config_dir()?))?;
++    #[cfg(windows)]
++    platform::init_gpu_path(&base);
+     app.manage(Launcher::new(base));
+     instance::enter(app)?;
+     if platform::UPDATES { updater::cleanup_old_launcher(); }
+@@ -820,6 +842,7 @@ fn main() {
+             platform::install_compiler_ipc,
+             platform::import_launcher_settings,
+             hardware_info,
++            set_gpu,
+             available_ram_bytes,
+             check_path,
+             first_run::inspect_game_dir,
+diff --git a/launcher/src-tauri/src/platform/windows/hardware.rs b/launcher/src-tauri/src/platform/windows/hardware.rs
+index 4044cbf..3c02e43 100644
+--- a/launcher/src-tauri/src/platform/windows/hardware.rs
++++ b/launcher/src-tauri/src/platform/windows/hardware.rs
+@@ -12,6 +12,68 @@ pub(super) struct Adapter {
+ }
+ 
+ // Keep setup, launch and diagnostics in the same DXGI preference order.
++static PREFERENCE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
++
++pub(crate) fn init_gpu_path(base: &std::path::Path) {
++    let _ = PREFERENCE.set(base.join("kinetix-gpu.txt"));
++}
++
++fn preference() -> anyhow::Result<String> {
++    let Some(path) = PREFERENCE.get() else { return Ok(String::new()) };
++    match std::fs::read_to_string(path) {
++        Ok(value) => Ok(value),
++        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
++        Err(e) => Err(e.into()),
++    }
++}
++
++fn luid(card: &Adapter) -> String {
++    format!("{:08x}:{:08x}", card.luid.HighPart as u32, card.luid.LowPart)
++}
++
++// LUIDs can change after a reboot. Only use one in the stored key to
++// disambiguate identical models. Resolve the live LUID again before spawn.
++fn key(cards: &[Adapter], card: &Adapter) -> String {
++    let mut id = format!("{:04x}-{}", card.vendor, card.gpu);
++    if cards.iter().filter(|c| c.vendor == card.vendor && c.gpu == card.gpu).count() > 1 {
++        id.push_str(&format!(" #{}", luid(card)));
++    }
++    id
++}
++
++fn prioritize(cards: &mut [Adapter], selected: &str) {
++    cards.sort_by_key(|c| std::cmp::Reverse(c.vram));
++    if let Some(i) = cards.iter().position(|c| key(cards, c) == selected) {
++        cards.swap(0, i);
++    }
++}
++
++pub(crate) fn gpu_options() -> serde_json::Value {
++    let cards = adapters();
++    let selected = preference().unwrap_or_default();
++    let options: Vec<_> = cards.iter().map(|c| serde_json::json!({
++        "id": key(&cards, c), "gpu": c.gpu, "bytes": c.vram, "luid": luid(c)
++    })).collect();
++    serde_json::json!({"selected":selected, "options":options})
++}
++
++pub(crate) fn save_gpu(id: &str) -> anyhow::Result<()> {
++    let cards = adapters();
++    anyhow::ensure!(id.is_empty() || cards.iter().any(|c| key(&cards, c) == id),
++        "GPU unavailable. Refresh System and choose an available adapter.");
++    let path = PREFERENCE.get().ok_or_else(|| anyhow::anyhow!("GPU preferences unavailable"))?;
++    crate::settings::atomic_write(path, id.as_bytes())
++}
++
++pub(super) fn manual_gpu() -> anyhow::Result<Option<String>> {
++    let selected = preference()?;
++    if selected.is_empty() { return Ok(None); }
++    let cards = adapters();
++    let card = cards.iter().find(|c| key(&cards, c) == selected)
++        .ok_or_else(|| anyhow::anyhow!("Selected GPU unavailable. Open System and choose Auto or another GPU."))?;
++    Ok(Some(luid(card)))
++}
++
+ pub(super) fn adapters() -> Vec<Adapter> {
+     use windows::{
+         Win32::Graphics::Dxgi::{
+@@ -27,9 +89,11 @@ pub(super) fn adapters() -> Vec<Adapter> {
+             return Vec::new();
+         };
+         let preferred = factory.cast::<IDXGIFactory6>().ok();
+-        (0..)
+-            .map_while(|index| {
+-                match &preferred {
++        let factory = &factory;
++        let preferred = &preferred;
++        let enumerate = |high: bool| (0..)
++            .map_while(move |index| {
++                match preferred.as_ref().filter(|_| high) {
+                     Some(f) => f.EnumAdapterByGpuPreference::<IDXGIAdapter1>(
+                         index,
+                         DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+@@ -62,7 +126,17 @@ pub(super) fn adapters() -> Vec<Adapter> {
+                     umd,
+                 })
+             })
+-            .collect()
++            .collect::<Vec<_>>();
++        let mut cards = enumerate(true);
++        if preferred.is_some() {
++            for card in enumerate(false) {
++                if !cards.iter().any(|c| c.luid == card.luid) {
++                    cards.push(card);
++                }
++            }
++        }
++        prioritize(&mut cards, &preference().unwrap_or_default());
++        cards
+     }
+ }
+ 
+@@ -146,6 +220,17 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn gpu_preference_overrides_vram_order() {
++        let mut cards = vec![card(0x1002, None), card(0x10de, None)];
++        cards[0].vram = 486 << 20;
++        let amd = key(&cards, &cards[0]);
++        prioritize(&mut cards, "");
++        assert_eq!(cards[0].vendor, 0x10de);
++        prioritize(&mut cards, &amd);
++        assert_eq!(cards[0].vendor, 0x1002);
++    }
++
+     #[test]
+     fn nvidia_keeps_the_umd_and_pads_the_release_number() {
+         for (c, d, expected) in [
+diff --git a/launcher/src-tauri/src/platform/windows/launch.rs b/launcher/src-tauri/src/platform/windows/launch.rs
+index cb81a87..9008970 100644
+--- a/launcher/src-tauri/src/platform/windows/launch.rs
++++ b/launcher/src-tauri/src/platform/windows/launch.rs
+@@ -18,6 +18,7 @@ use std::{ffi::OsStr, path::Path};
+ pub(crate) struct LaunchContext;
+ impl LaunchContext {
+     pub(crate) fn new(_: &mut Config, _: Kind) -> Result<Self> {
++        super::hardware::manual_gpu()?;
+         Ok(Self)
+     }
+     pub(crate) fn child(&self, c: &Config, root: &Path, _: Kind) -> Command {
+@@ -68,10 +69,14 @@ pub(crate) struct RunningChild {
+ }
+ impl RunningChild {
+     pub(crate) fn spawn(
+-        cmd: Command,
++        mut cmd: Command,
+         installation: &mut crate::instance::Installation,
+     ) -> Result<Self> {
+         use anyhow::Context;
++        cmd.env_remove("KINETIX_GPU_LUID");
++        if let Some(id) = super::hardware::manual_gpu()? {
++            cmd.env("KINETIX_GPU_LUID", id);
++        }
+         Ok(Self {
+             child: installation.spawn(cmd).context("Starting KinetixCore.exe")?,
+         })
+diff --git a/launcher/src-tauri/src/platform/windows/mod.rs b/launcher/src-tauri/src/platform/windows/mod.rs
+index 7aa3ce8..7aeb37c 100644
+--- a/launcher/src-tauri/src/platform/windows/mod.rs
++++ b/launcher/src-tauri/src/platform/windows/mod.rs
+@@ -11,7 +11,7 @@ mod profile;
+ pub(crate) use launch::*;
+ pub(crate) use profile::*;
+ mod hardware;
+-pub(crate) use hardware::detect;
++pub(crate) use hardware::{detect, gpu_options, init_gpu_path, save_gpu};
+ pub(crate) use paths::*;
+ 
+ use crate::config::Config;
+diff --git a/launcher/src/main.ts b/launcher/src/main.ts
+index b4a777d..db64b07 100644
+--- a/launcher/src/main.ts
++++ b/launcher/src/main.ts
+@@ -221,6 +221,10 @@ function wireEvents(): void {
+   app.addEventListener('change', event => {
+     if (state.updateInstalling) return
+     const target = event.target as HTMLInputElement | HTMLSelectElement
++    if (target.id === 'kinetix-gpu') {
++      if (!state.gpuSwitching) void switchGpu(target.value)
++      return
++    }
+     if (target.dataset.profileSelect !== undefined) {
+       const form = el('new-profile')
+       if (target.value) {
+@@ -592,6 +596,23 @@ async function main(): Promise<void> {
+   void detectHardware().catch(error => setNotice(error, true))
+ }
+ 
++async function switchGpu(id: string): Promise<void> {
++  state.gpuSwitching = true
++  renderPane()
++  try {
++    await invoke('set_gpu', { id })
++    await detectHardware()
++    await refreshPcChecks()
++    if (state.config.paths.larpExe) await refreshRuntimes(false)
++    setNotice('GPU preference saved. Reapply your graphics preset on Play.')
++  } catch (error) {
++    setNotice(error, true)
++  } finally {
++    state.gpuSwitching = false
++    if (state.tab === 'System') renderPane()
++  }
++}
++
+ async function detectHardware(): Promise<void> {
+   try {
+     state.hardware = await invoke<Hardware>('hardware_info')
+diff --git a/launcher/src/pages/system.css b/launcher/src/pages/system.css
+index 355e247..b6b75cd 100644
+--- a/launcher/src/pages/system.css
++++ b/launcher/src/pages/system.css
+@@ -82,3 +82,12 @@
+ @media (max-width: 900px) {
+   .system-hardware { grid-template-columns: repeat(3, 1fr); }
+ }
++
++.kinetix-gpu {
++  display: grid;
++  gap: 8px;
++  grid-template-columns: minmax(0, 1fr);
++}
++.kinetix-gpu label { font-weight: 650; }
++.kinetix-gpu select { width: 100%; max-width: 100%; min-height: 38px; }
++.kinetix-gpu small { opacity: .8; line-height: 1.45; }
+diff --git a/launcher/src/pages/system.ts b/launcher/src/pages/system.ts
+index 501e25b..0b13e9a 100644
+--- a/launcher/src/pages/system.ts
++++ b/launcher/src/pages/system.ts
+@@ -403,6 +403,27 @@ async function applyAllSetupFixes(): Promise<void> {
+   setNotice(reboot ? t('Recommended fixes applied. Restart Windows so the pagefile / GPU scheduling changes take effect.') : t('Recommended fixes applied.'))
+ }
+ 
++function renderGpuChoice(): string {
++  const choice = state.hardware?.gpuChoice
++  if (!choice) return ''
++  const { selected, options } = choice
++  const missing = selected && !options.some(card => card.id === selected)
++  const disabled = state.gpuSwitching || isBusyProcess() || state.runtimeBusy || state.updateInstalling
++  return `<section class="kinetix-gpu">
++    <label for="kinetix-gpu">Graphics adapter</label>
++    <select id="kinetix-gpu" aria-describedby="gpu-selection-note"${disabled ? ' disabled' : ''}>
++      <option value=""${!selected ? ' selected' : ''}>Auto (prefer dedicated GPU)</option>
++      ${missing ? '<option selected disabled>Selected GPU unavailable</option>' : ''}
++      ${options.map(card => {
++        const duplicate = options.some(other => other.id !== card.id && other.gpu === card.gpu)
++        return `<option value="${esc(card.id)}"${selected === card.id ? ' selected' : ''}>${esc(card.gpu)} · ${esc(formatBytes(card.bytes))}${duplicate ? ' · ' + esc(card.luid) : ''}</option>`
++      }).join('')}
++    </select>
++    <small id="gpu-selection-note">${missing ? 'Choose Auto or another GPU before launching.' :
++      'Saved automatically for shader preparation and gameplay. Reapply your Play preset after changing GPU brands.'}</small>
++  </section>`
++}
++
+ function renderHardware(): string {
+   const hw = state.hardware
+   const unknown = state.hardwarePending ? t('Detecting…') : t('Not reported')
+@@ -453,6 +474,7 @@ function renderSetup(): string {
+   const remaining = ['bad', 'warn', 'info'].flatMap(status => recommendations.filter(check => check.status === status))
+   return `
+     <div class="runtimes-stack system-page">
++      ${renderGpuChoice()}
+       ${renderHardware()}
+       ${state.boot?.platform?.runnerChoices.length ? renderRunnerSetup() : ''}
+       <section aria-labelledby="recommendations-heading">
+diff --git a/launcher/src/state.ts b/launcher/src/state.ts
+index cecf904..07f39f9 100644
+--- a/launcher/src/state.ts
++++ b/launcher/src/state.ts
+@@ -35,6 +35,7 @@ class LauncherState {
+   tab: Tab = 'Play'
+   hardware: Hardware | undefined
+   hardwarePending = true
++  gpuSwitching = false
+   settingsLoaded = false
+   values: Values = {}
+   definitions = new Map<string, Definition>()
+diff --git a/launcher/src/types.ts b/launcher/src/types.ts
+index e49e70c..d184970 100644
+--- a/launcher/src/types.ts
++++ b/launcher/src/types.ts
+@@ -169,6 +169,7 @@ export interface UpdateProgress {
+ }
+ 
+ export interface Hardware {
++  gpuChoice?: { selected: string, options: { id: string, gpu: string, bytes: number, luid: string }[] }
+   arch: 'turing' | 'ampere' | 'ada' | 'blackwell' | 'rdna2' | 'rdna3' | 'rdna4' | 'arc' | 'unknown'
+   gpu: string | null
+   vendorId: number | null
+diff --git a/launcher/src/updates.ts b/launcher/src/updates.ts
+index 7f9c764..b291783 100644
+--- a/launcher/src/updates.ts
++++ b/launcher/src/updates.ts
+@@ -33,7 +33,7 @@ function releaseSummary(info: UpdateInfo): string {
+ 
+ function updateMenu(): string {
+   if (state.boot.platform?.archive === 'Kinetix-Windows-x64.zip') {
+-    return `<div class="kinetix-version">Kinetix · v1.02</div>`
++    return `<div class="kinetix-version">Kinetix · v1.03</div>`
+   }
+   return `<button type="button" class="rail-update-btn" id="rail-update-btn" popovertarget="update-menu"
+       aria-label="${tx('Kinetix version')}"></button>
+diff --git a/launcher/tests/platform-ui.test.mjs b/launcher/tests/platform-ui.test.mjs
+index 205d08b..a4c6096 100644
+--- a/launcher/tests/platform-ui.test.mjs
++++ b/launcher/tests/platform-ui.test.mjs
+@@ -7,7 +7,7 @@ import { t } from '../src/i18n.ts'
+ import { runtimePlan } from '../src/runtimePlan.ts'
+ 
+ const names = [
+-  'tx', 'esc', 'larpRootDir', 'openRuntimeFolder', 'updateMenu', 'bindUpdateMenu', 'checkForUpdates', 'showPreviousVersions',
++  'tx', 'esc', 'larpRootDir', 'openRuntimeFolder', 'updateMenu', 'bindUpdateMenu', 'renderGpuChoice', 'checkForUpdates', 'showPreviousVersions',
+   'installUpdate', 'runRunnerAction', 'runnerBlocked', 'editRunner', 'commitRunner', 'restoreRunnerField',
+   'requiredSetupFailure', 'syncRunnerControls', 'firstRunReady', 'launchProcess', 'changedSettings', 'resetOverrides',
+   'resetSetting', 'resetActiveSettingsTab', 'refreshPcChecks', 'saveConfig', 'settingValue', 'reviewLauncherImport',
+@@ -382,3 +382,21 @@ test('Windows version label allows startup while updater menus still refresh', (
+   menu.dispatchEvent(new Event('beforetoggle'))
+   assert.equal(draws, 1)
+ })
++
++test('adapter selector lists both devices, persists selection and exposes recovery', () => {
++  const s = fixture()
++  s.formatBytes = n => String(n)
++  assert.equal(s.renderGpuChoice(), '')
++  const amd = { id: 'amd', gpu: 'Radeon 610M', bytes: 509398220, luid: '1' }
++  const rtx = { id: 'rtx', gpu: 'RTX 5070 Ti', bytes: 12884901888, luid: '2' }
++  s.hardware = { gpuChoice: { selected: 'rtx', options: [amd, rtx] } }
++  assert.match(s.renderGpuChoice(), /Radeon 610M[^]*value="rtx" selected>RTX 5070 Ti · 12884901888/)
++  s.hardware.gpuChoice.options = [amd]
++  assert.match(s.renderGpuChoice(), /Selected GPU unavailable/)
++  s.hardware.gpuChoice.selected = ''
++  assert.match(s.renderGpuChoice(), /value="" selected>Auto/)
++  s.hardware.gpuChoice.options = [amd, { ...amd, id: 'amd2', luid: '3' }]
++  assert.match(s.renderGpuChoice(), /509398220 · 3/)
++  s.gpuSwitching = true
++  assert.match(s.renderGpuChoice(), /<select [^>]* disabled>/)
++})
+diff --git a/launcher/tests/system-saves.test.mjs b/launcher/tests/system-saves.test.mjs
+index 8ee3cdc..3c245a0 100644
+--- a/launcher/tests/system-saves.test.mjs
++++ b/launcher/tests/system-saves.test.mjs
+@@ -5,7 +5,7 @@ import ts from 'typescript'
+ import { launcherScript, statements } from './launcher-source.mjs'
+ import { t } from '../src/i18n.ts'
+ 
+-const names = ['esc', 'tx', 'renderSetup', 'renderHardware', 'renderSetupRow', 'renderRuntimeRow', 'renderRuntimes',
++const names = ['esc', 'tx', 'renderSetup', 'renderGpuChoice', 'renderHardware', 'renderSetupRow', 'renderRuntimeRow', 'renderRuntimes',
+   'renderRuntimeBadgeHtml', 'runtimeDot', 'runSetupAction', 'compactGpuName', 'formatBytes', 'larpRootDir',
+   'isBulkSetupFix', 'confirmSaveImport', 'confirmSaveRestore', 'slotCount', 'saveDate']
+ const functions = statements.filter(n => ts.isFunctionDeclaration(n) && names.includes(n.name.text))
