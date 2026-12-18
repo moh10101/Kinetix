@@ -1,0 +1,333 @@
+diff --git a/README.md b/README.md
+index 4ef9e50..688e622 100644
+--- a/README.md
++++ b/README.md
+@@ -1,6 +1,6 @@
+ # Kinetix
+ 
+-Community Windows x64 launcher and runner based on VODKA 0.7.7 by skuza. Modified 17 December 2026. Kinetix is an independent fork. Original credits, contributor acknowledgments and license information are preserved in UPSTREAM.md, CHANGELOG.md, LICENSE and third-party notices.
++Community Windows x64 launcher and runner based on VODKA 0.7.7 by skuza. Modified 18 December 2026. Kinetix is an independent fork. Original credits, contributor acknowledgments and license information are preserved in UPSTREAM.md, CHANGELOG.md, LICENSE and third-party notices.
+ 
+ ## Players
+ 
+@@ -8,8 +8,9 @@ Use the **Kinetix-Windows-x64.zip** binary release when available. Extract every
+ 
+ | Play preset | Base cap | Frame generation | Upscaler |
+ |---|---:|---|---|
+-| Kinetix 50 | 50 | Off | Quality |
+-| Kinetix 45 | 45 | 2x, 90 displayed FPS target | Quality |
++| Clarity 30 | 30 | 2x | Quality (High GI, full draw distance) |
++| Kinetix 50 | 50 | Off | Quality or Balanced (Medium GI) |
++| Kinetix 45 | 45 | 2x, 90 displayed FPS target | Quality or Balanced (Medium GI) |
+ | Best Quality | 30 | 2x | Quality |
+ | Pure 30 | 30 | Off | Quality |
+ | Max Visuals | 45 | 2x | Quality, Series X |
+diff --git a/START-HERE.txt b/START-HERE.txt
+index e7414e6..f42b87c 100644
+--- a/START-HERE.txt
++++ b/START-HERE.txt
+@@ -1,8 +1,8 @@
+-KINETIX  /  Windows x64  /  v1.04 (VODKA 0.7.7)
++KINETIX  /  Windows x64  /  v1.05 (VODKA 0.7.7)
+ 
+ FIRST RUN
+ 1. Plug in your laptop. Extract the ENTIRE player ZIP to a new writable folder
+-   on a local SSD, for example C:\Games\Kinetix-v1.04. Keep your old folder.
++   on a local SSD, for example C:\Games\Kinetix-v1.05. Keep your old folder.
+    Keep KinetixCore.exe, the DLLs and shader-replace beside Kinetix.exe.
+ 2. Double-click Kinetix.exe. No compiler is required. Windows x64, WebView2,
+    compatible D3D12 hardware and drivers are required. The game and proprietary
+@@ -18,9 +18,10 @@ FIRST RUN
+    Close heavy apps if below that. Leave the Windows page file system-managed.
+    The VRAM bar is an estimate. Leave some headroom for Windows and displays.
+ 6. On Play, choose Balanced for lower GPU load or Quality for more detail.
+-   Your mode applies to all five presets. Select Kinetix 50 · Base to check real rendering speed first. For everyday
+-   play on 16 GB, try Kinetix 45 · 2× FG. Both use Series S, 1080p, your selected
+-   upscaling, full textures, High GI, 85% draw and 70% crowds and traffic.
++   Clarity 30 forces Quality with full textures, High GI, 100% draw,
++   50% crowds and traffic and 2x frame generation. Check for DLSS on RTX.
++   To measure real FPS, choose Quality then Kinetix 50 Base. It and Kinetix
++   45 use Medium GI, 80% draw and 50% traffic and crowds. Reapply after upgrade.
+    Use Restore graphics to undo a preset before trying another.
+ 7. In Settings > Advanced, choose Full shader preparation. From the arrow
+    beside Play, select Prepare & play. Or use Prepare shaders only, wait for
+diff --git a/crates/larp-gpu/src/pipeline.rs b/crates/larp-gpu/src/pipeline.rs
+index aa4cc7d..43b9649 100644
+--- a/crates/larp-gpu/src/pipeline.rs
++++ b/crates/larp-gpu/src/pipeline.rs
+@@ -1413,10 +1413,10 @@ pub fn offline_pool_size(requested: usize) -> usize {
+ }
+ 
+ /// Allow a short burst during offline preparation only. Recheck headroom
+-/// before each admission so the pool can shrink while the cache builds.
++/// before each admission so active work can shrink and recover while the cache builds.
+ pub fn preparation_pool_size(requested: usize) -> usize {
+     match make::total_ram_gib() {
+-        Some(15..=16) => preparation_budget(requested.min(6)).0,
++        Some(15..=16) => requested.min(6),
+         Some(0..=14) => requested.min(4),
+         _ => requested,
+     }
+diff --git a/crates/larp-gpu/src/pipeline/make.rs b/crates/larp-gpu/src/pipeline/make.rs
+index 2cdc326..8aae7b0 100644
+--- a/crates/larp-gpu/src/pipeline/make.rs
++++ b/crates/larp-gpu/src/pipeline/make.rs
+@@ -3272,7 +3272,16 @@ fn worker_plan(
+     in_world: Option<usize>,
+     recover: bool,
+ ) -> WorkerPlan {
+-    let limits = worker_limits(logical, ram_gib, asked, cap);
++    let mut limits = worker_limits(logical, ram_gib, asked, cap);
++    // Only burst during startup. Keep the normal four-worker ceiling after
++    // the hold, and never provision reserve threads against unknown free RAM.
++    if matches!(ram_gib, Some(15..=16)) && logical >= 12 && asked.is_none() {
++        if let Some(free) = avail_phys {
++            let budget = free.saturating_sub(2 << 30) / PHYS_PER_WORKER;
++            let burst = (budget.min(6) as usize).min(cap.unwrap_or(6));
++            limits.1 = limits.1.max(burst);
++        }
++    }
+     let (steady, initial) = if matches!(ram_gib, Some(0..=16)) {
+         // Leave room for Windows and concurrent game loading on small machines.
+         fit_to_free_ram(limits, avail_phys.map(|free| free.saturating_sub(2 << 30)))
+@@ -4915,6 +4924,17 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn laptop_startup_burst_respects_free_ram_and_overrides() {
++        let plan = |free, asked, cap| worker_plan(32, Some(16), asked, cap, free, None, false);
++        let ample = plan(Some(11 * GIB), None, None);
++        assert_eq!((ample.steady, ample.initial, ample.spawn), (4, 6, 6));
++        assert_eq!(plan(Some(8 * GIB), None, None).initial, 4);
++        assert_eq!(plan(None, None, None).initial, 4);
++        assert_eq!(plan(Some(12 * GIB), Some(3), None).initial, 3);
++        assert_eq!(plan(Some(12 * GIB), None, Some(5)).initial, 5);
++    }
++
+     #[test]
+     fn worker_counts_scale_with_cpu_and_ram() {
+         assert_eq!(worker_limits(24, Some(15), Some(24), None), (4, 4));
+diff --git a/launcher/src/graphics-presets.ts b/launcher/src/graphics-presets.ts
+index b002d13..3e0dd52 100644
+--- a/launcher/src/graphics-presets.ts
++++ b/launcher/src/graphics-presets.ts
+@@ -41,6 +41,7 @@ function laptopPresets() {
+   const rtx = isNvidiaGpu() && /RTX/i.test(state.hardware?.gpu ?? '')
+   const provider = rtx ? 'dlss' : 'fsr'
+   return [
++    { id: 'clear', label: 'Clarity 30 · 2× FG' },
+     { id: 'fast', label: 'Kinetix 50 · Base' },
+     { id: 'smooth', label: 'Kinetix 45 · 2× FG' },
+     { id: 'hq', label: 'Kinetix 30 · 2× FG' },
+@@ -50,21 +51,24 @@ function laptopPresets() {
+     const max = id === 'max'
+     const cap = id === 'fast' ? '50' : (id === 'smooth' || (max && !balanced)) ? '45' : '30'
+     const generation = id === 'fast' || id === 'pure' ? 'off' : '2x'
+-    const density = max ? '100%' : '70%'
++    const speed = id === 'fast' || id === 'smooth'
++    const clarity = id === 'clear'
++    const useBalanced = balanced && !clarity
++    const density = max ? '100%' : speed || clarity ? '50%' : '70%'
+     const settings: Values = {
+-      upscaler: provider, upscaler_mode: balanced ? 'balanced' : 'quality', upscaler_sharpener: 'rcas', upscaler_sharpening: '0.3',
++      upscaler: provider, upscaler_mode: useBalanced ? 'balanced' : 'quality', upscaler_sharpener: 'rcas', upscaler_sharpening: '0.3',
+       frame_rate: cap, frame_generation: generation,
+       frame_generator: provider, reflex: rtx ? 'boost' : 'off', texture_detail: 'full',
+-      global_illumination_quality: 'high', ray_reconstruction: 'off', neural_rendering: 'off',
++      global_illumination_quality: speed ? 'medium' : 'high', ray_reconstruction: 'off', neural_rendering: 'off',
+       motion_blur: 'off', depth_of_field: 'off', aim_vignette: 'off', dark_edges: 'off',
+-      heat_haze: 'off', draw_scale: max ? '100%' : '85%', crowd_density: density, traffic_density: density,
++      heat_haze: 'off', draw_scale: max || clarity ? '100%' : speed ? '80%' : '85%', crowd_density: density, traffic_density: density,
+     }
+     const launch = {
+       console: max ? 'series-x' : 'series-s', resolution: '1920x1080',
+       rt: 'off', asyncCompute: true, allowTearing: false, lazyPipelines: false, useMfgUnlocker: rtx,
+     }
+     const description = [max ? 'Series X' : 'Series S', '1080p', provider.toUpperCase(),
+-      balanced ? 'Balanced' : 'Quality', 'High GI (experimental)',
++      useBalanced ? 'Balanced' : 'Quality', speed ? 'Medium GI' : 'High GI (experimental)',
+       generation === 'off' ? cap + ' FPS target' : cap + ' → ' + Number(cap) * 2 + ' FPS target'].join(' · ')
+     return { id, label, description, launch, settings }
+   })
+diff --git a/launcher/src/locales/ar.ts b/launcher/src/locales/ar.ts
+index d234c97..ba4d282 100644
+--- a/launcher/src/locales/ar.ts
++++ b/launcher/src/locales/ar.ts
+@@ -1,4 +1,5 @@
+ export default {
++  "Clarity 30 · 2× FG": "وضوح 30 · 2× FG",
+   "Kinetix 50 · Base": "Kinetix 50 · أساسي",
+   "Kinetix 45 · 2× FG": "Kinetix 45 · 2× FG",
+   "Kinetix 30 · 2× FG": "Kinetix 30 · 2× FG",
+diff --git a/launcher/src/locales/de.ts b/launcher/src/locales/de.ts
+index d7459ae..07d052b 100644
+--- a/launcher/src/locales/de.ts
++++ b/launcher/src/locales/de.ts
+@@ -1,4 +1,5 @@
+ export default {
++  "Clarity 30 · 2× FG": "Klarheit 30 · 2× FG",
+   "Kinetix 50 · Base": "Kinetix 50 · Basis",
+   "Kinetix 45 · 2× FG": "Kinetix 45 · 2× FG",
+   "Kinetix 30 · 2× FG": "Kinetix 30 · 2× FG",
+diff --git a/launcher/src/locales/es.ts b/launcher/src/locales/es.ts
+index d3bdfab..a0d24fc 100644
+--- a/launcher/src/locales/es.ts
++++ b/launcher/src/locales/es.ts
+@@ -1,4 +1,5 @@
+ export default {
++  "Clarity 30 · 2× FG": "Claridad 30 · 2× FG",
+   "Kinetix 50 · Base": "Kinetix 50 · Base",
+   "Kinetix 45 · 2× FG": "Kinetix 45 · 2× FG",
+   "Kinetix 30 · 2× FG": "Kinetix 30 · 2× FG",
+diff --git a/launcher/src/locales/fr.ts b/launcher/src/locales/fr.ts
+index e2bbd2e..5d9d0bf 100644
+--- a/launcher/src/locales/fr.ts
++++ b/launcher/src/locales/fr.ts
+@@ -1,6 +1,7 @@
+ // Traduction française du lanceur VODKA.
+ // La clé est le texte anglais source ; utilisez les mêmes arguments numérotés ({0}, {1}…) dans la traduction.
+ export default {
++  "Clarity 30 · 2× FG": "Clarté 30 · 2× FG",
+   "Kinetix 50 · Base": "Kinetix 50 · Base",
+   "Kinetix 45 · 2× FG": "Kinetix 45 · 2× FG",
+   "Kinetix 30 · 2× FG": "Kinetix 30 · 2× FG",
+diff --git a/launcher/src/locales/it.ts b/launcher/src/locales/it.ts
+index f2ff130..46fca7a 100644
+--- a/launcher/src/locales/it.ts
++++ b/launcher/src/locales/it.ts
+@@ -1,4 +1,5 @@
+ export default {
++  "Clarity 30 · 2× FG": "Nitidezza 30 · 2× FG",
+   "Kinetix 50 · Base": "Kinetix 50 · Base",
+   "Kinetix 45 · 2× FG": "Kinetix 45 · 2× FG",
+   "Kinetix 30 · 2× FG": "Kinetix 30 · 2× FG",
+diff --git a/launcher/src/locales/ja.ts b/launcher/src/locales/ja.ts
+index a68418b..406b0aa 100644
+--- a/launcher/src/locales/ja.ts
++++ b/launcher/src/locales/ja.ts
+@@ -1,6 +1,7 @@
+ // Full Japanese (ja) launcher translations for VODKA.
+ // English source text is the fallback and the lookup key. Keep numbered placeholders ({0}, {1}, ...) intact.
+ export default {
++  "Clarity 30 · 2× FG": "鮮明 30 · 2× FG",
+   "Kinetix 50 · Base": "Kinetix 50 · 基本",
+   "Kinetix 45 · 2× FG": "Kinetix 45 · 2× FG",
+   "Kinetix 30 · 2× FG": "Kinetix 30 · 2× FG",
+diff --git a/launcher/src/locales/ko.ts b/launcher/src/locales/ko.ts
+index 81d22da..f706df0 100644
+--- a/launcher/src/locales/ko.ts
++++ b/launcher/src/locales/ko.ts
+@@ -1,6 +1,7 @@
+ // Full Korean (ko) launcher translations for VODKA.
+ // English source text is the fallback and the lookup key. Keep numbered placeholders ({0}, {1}, ...) intact.
+ export default {
++  "Clarity 30 · 2× FG": "선명도 30 · 2× FG",
+   "Kinetix 50 · Base": "Kinetix 50 · 기본",
+   "Kinetix 45 · 2× FG": "Kinetix 45 · 2× FG",
+   "Kinetix 30 · 2× FG": "Kinetix 30 · 2× FG",
+diff --git a/launcher/src/locales/pl.ts b/launcher/src/locales/pl.ts
+index 1a3d828..04af22d 100644
+--- a/launcher/src/locales/pl.ts
++++ b/launcher/src/locales/pl.ts
+@@ -1,4 +1,5 @@
+ export default {
++  "Clarity 30 · 2× FG": "Wyrazistość 30 · 2× FG",
+   "Kinetix 50 · Base": "Kinetix 50 · Baza",
+   "Kinetix 45 · 2× FG": "Kinetix 45 · 2× FG",
+   "Kinetix 30 · 2× FG": "Kinetix 30 · 2× FG",
+diff --git a/launcher/src/locales/pt-BR.ts b/launcher/src/locales/pt-BR.ts
+index 589843d..09ad6c5 100644
+--- a/launcher/src/locales/pt-BR.ts
++++ b/launcher/src/locales/pt-BR.ts
+@@ -1,4 +1,5 @@
+ export default {
++  "Clarity 30 · 2× FG": "Nitidez 30 · 2× FG",
+   "Kinetix 50 · Base": "Kinetix 50 · Base",
+   "Kinetix 45 · 2× FG": "Kinetix 45 · 2× FG",
+   "Kinetix 30 · 2× FG": "Kinetix 30 · 2× FG",
+diff --git a/launcher/src/locales/ru.ts b/launcher/src/locales/ru.ts
+index b92818a..7eaa97d 100644
+--- a/launcher/src/locales/ru.ts
++++ b/launcher/src/locales/ru.ts
+@@ -1,5 +1,6 @@
+ // English keys are also the fallback strings used by the launcher.
+ export default {
++  "Clarity 30 · 2× FG": "Чёткость 30 · 2× FG",
+   "Kinetix 50 · Base": "Kinetix 50 · Базовый",
+   "Kinetix 45 · 2× FG": "Kinetix 45 · 2× FG",
+   "Kinetix 30 · 2× FG": "Kinetix 30 · 2× FG",
+diff --git a/launcher/src/locales/tr.ts b/launcher/src/locales/tr.ts
+index 7db9f85..0dc4a10 100644
+--- a/launcher/src/locales/tr.ts
++++ b/launcher/src/locales/tr.ts
+@@ -1,4 +1,5 @@
+ export default {
++  "Clarity 30 · 2× FG": "Netlik 30 · 2× FG",
+   "Kinetix 50 · Base": "Kinetix 50 · Temel",
+   "Kinetix 45 · 2× FG": "Kinetix 45 · 2× FG",
+   "Kinetix 30 · 2× FG": "Kinetix 30 · 2× FG",
+diff --git a/launcher/src/locales/zh-CN.ts b/launcher/src/locales/zh-CN.ts
+index 5909ab8..a268213 100644
+--- a/launcher/src/locales/zh-CN.ts
++++ b/launcher/src/locales/zh-CN.ts
+@@ -1,5 +1,6 @@
+ // Simplified Chinese launcher translations — originally contributed by @megumiss (PR #137).
+ export default {
++  "Clarity 30 · 2× FG": "清晰 30 · 2× FG",
+   "Kinetix 50 · Base": "Kinetix 50 · 基础",
+   "Kinetix 45 · 2× FG": "Kinetix 45 · 2× FG",
+   "Kinetix 30 · 2× FG": "Kinetix 30 · 2× FG",
+diff --git a/launcher/src/locales/zh-TW.ts b/launcher/src/locales/zh-TW.ts
+index 06a30e1..260baa5 100644
+--- a/launcher/src/locales/zh-TW.ts
++++ b/launcher/src/locales/zh-TW.ts
+@@ -1,6 +1,7 @@
+ // Traditional Chinese launcher translations.
+ // Adapted from the Simplified Chinese catalog with OpenCC and Taiwan-specific wording.
+ export default {
++  "Clarity 30 · 2× FG": "清晰 30 · 2× FG",
+   "Kinetix 50 · Base": "Kinetix 50 · 基礎",
+   "Kinetix 45 · 2× FG": "Kinetix 45 · 2× FG",
+   "Kinetix 30 · 2× FG": "Kinetix 30 · 2× FG",
+diff --git a/launcher/src/updates.ts b/launcher/src/updates.ts
+index 04277a8..52fed36 100644
+--- a/launcher/src/updates.ts
++++ b/launcher/src/updates.ts
+@@ -33,7 +33,7 @@ function releaseSummary(info: UpdateInfo): string {
+ 
+ function updateMenu(): string {
+   if (state.boot.platform?.archive === 'Kinetix-Windows-x64.zip') {
+-    return `<div class="kinetix-version">Kinetix · v1.04</div>`
++    return `<div class="kinetix-version">Kinetix · v1.05</div>`
+   }
+   return `<button type="button" class="rail-update-btn" id="rail-update-btn" popovertarget="update-menu"
+       aria-label="${tx('Kinetix version')}"></button>
+diff --git a/launcher/tests/laptop.test.mjs b/launcher/tests/laptop.test.mjs
+index 0374cd5..9e6c329 100644
+--- a/launcher/tests/laptop.test.mjs
++++ b/launcher/tests/laptop.test.mjs
+@@ -112,3 +112,23 @@ for (const id of ['fast', 'smooth', 'hq', 'pure', 'max']) {
+     assert.equal(state.values.frame_rate, cap)
+   })
+ }
++
++for (const id of ['fast', 'smooth', 'clear']) {
++  test(id + ' separates image quality from simulation load', () => {
++    const { state, applyGraphicsPreset } = fixture()
++    applyGraphicsPreset('mode-balanced')
++    applyGraphicsPreset(id)
++    const clear = id === 'clear'
++    assert.equal(state.values.upscaler, 'dlss')
++    assert.equal(state.values.upscaler_mode, clear ? 'quality' : 'balanced')
++    assert.equal(state.values.global_illumination_quality, clear ? 'high' : 'medium')
++    assert.equal(state.values.draw_scale, clear ? '100%' : '80%')
++    assert.equal(state.values.crowd_density, '50%')
++    assert.equal(state.values.traffic_density, '50%')
++    assert.equal(state.values.texture_detail, 'full')
++    assert.equal(state.values.frame_generation, id === 'fast' ? 'off' : '2x')
++    assert.equal(state.values.frame_rate, clear ? '30' : id === 'fast' ? '50' : '45')
++    applyGraphicsPreset('restore')
++    assert.equal(state.values.upscaler_mode, 'balanced')
++  })
++}
