@@ -1,16 +1,18 @@
-# Kinetix v1.03
+# Kinetix v1.04
 
 **Windows x64 · Independent fork of VODKA 0.7.7**
 
 Kinetix brings game setup, shader preparation and graphics presets into one Windows launcher. Choose a preset, prepare shaders and press **Play**. The launcher exits once the runner signals that it is ready.
 
-[Download Windows ZIP](https://github.com/moh10101/Kinetix/releases/download/v1.03/Kinetix-v1.03-Windows-x64.zip) · [Installation](#installation) · [Features](#features) · [Presets](#presets) · [Troubleshooting](#troubleshooting)
+[Download Windows ZIP](https://github.com/moh10101/Kinetix/releases/download/v1.04/Kinetix-v1.04-Windows-x64.zip) · [Installation](#installation) · [Features](#features) · [Presets](#presets) · [Troubleshooting](#troubleshooting)
 
 ## One Windows download
 
-**[Download Kinetix v1.03 for Windows x64](https://github.com/moh10101/Kinetix/releases/download/v1.03/Kinetix-v1.03-Windows-x64.zip)** · [Release notes and checksums](https://github.com/moh10101/Kinetix/releases/tag/v1.03)
+**[Download Kinetix v1.04 for Windows x64](https://github.com/moh10101/Kinetix/releases/download/v1.04/Kinetix-v1.04-Windows-x64.zip)** · [Release notes and checksums](https://github.com/moh10101/Kinetix/releases/tag/v1.04)
 
-Every preset supports both **Balanced** and **Quality**. GPU selection applies to the whole app, including shader preparation and gameplay. The Windows sidebar shows v1.03. The runner still reports upstream 0.7.7.
+**Upgrading from v1.00–v1.03?** Extract the complete Windows ZIP into a new folder. Under Settings → Folders, verify that Kinetix core points to the new KinetixCore.exe. Keep your game and data directories. This release fixes the false shader mismatch across all presets. Keep the matching shader-replace folder beside the executables. No cache reset is required.
+
+Every preset supports both **Balanced** and **Quality**. GPU selection applies to the whole app, including shader preparation and gameplay. The Windows sidebar shows v1.04. The runner still reports upstream 0.7.7.
 
 ### Choose your graphics adapter
 
@@ -19,13 +21,13 @@ Every preset supports both **Balanced** and **Quality**. GPU selection applies t
 3. Open **Play → Graphics mode**, choose Balanced for lower GPU load or Quality for more detail, then select any preset. Reapply your preset after switching GPU brands to refresh the upscaler and frame generator.
 4. To confirm the actual device after starting the game, use **Logs → Open Logs Folder** and look for the latest gameplay entry containing `host device: selected hardware adapter`. Auto may skip incompatible devices.
 
-**Already downloaded v1.00 or v1.01?** Close the frozen launcher with Alt+F4. If necessary, press Ctrl+Shift+Esc and end Kinetix.exe in Task Manager. Download v1.03 and extract it into a fresh folder. Launch the new Kinetix.exe directly and replace any old shortcuts. The old ZIPs and version picker do not update automatically. Keep your game data and saves in place.
+**Already downloaded v1.00 or v1.01?** Close the frozen launcher with Alt+F4. If necessary, press Ctrl+Shift+Esc and end Kinetix.exe in Task Manager. Download v1.04 and extract it into a fresh folder. Launch the new Kinetix.exe directly and replace any old shortcuts. The old ZIPs and version picker do not update automatically. Keep your game data and saves in place.
 
 ## Installation
 
 You need Windows x64, a compatible Direct3D 12 GPU and driver, WebView2 and your own compatible game installation. The game and proprietary runtimes are separate. Internet access may be needed during setup.
 
-1. **Extract the whole ZIP.** Right-click the download, choose **Extract All** and use a new writable folder on an SSD, such as `C:\Games\Kinetix-v1.03`. Keep the DLLs, `shader-replace` and both executables together.
+1. **Extract the whole ZIP.** Right-click the download, choose **Extract All** and use a new writable folder on an SSD, such as `C:\Games\Kinetix-v1.04`. Keep the DLLs, `shader-replace` and both executables together.
 2. **Open `Kinetix.exe`.** If prompted to **Locate core**, select the matching `KinetixCore.exe` in the same folder.
 3. **Choose your game folder.** Select the directory containing `game_scarlett_master.exe`, or use **Choose file** if offered. If upgrading, verify the existing data folder under **Settings** before playing. Leave saves in place.
 4. **Open System.** Check the detected GPU and install missing recommended components. On a laptop, plug in and verify the dedicated GPU is selected.
@@ -78,8 +80,8 @@ The upstream self-updater is disabled. Extract each update into a new folder and
 
 ## Source, credits and license
 
-Kinetix is an independent community fork of [VODKA](https://github.com/skuza-oss/vodka) 0.7.7 by skuza and contributors. GPL-3.0-or-later applies to the fork, subject to the upstream third-party notices. See `UPSTREAM.md`, `CHANGELOG.md`, `LICENSE` and the bundled notices in the [matching source artifact](https://github.com/moh10101/Kinetix/releases/download/v1.03/Kinetix-v1.03-source.zip).
+Kinetix is an independent community fork of [VODKA](https://github.com/skuza-oss/vodka) 0.7.7 by skuza and contributors. GPL-3.0-or-later applies to the fork, subject to the upstream third-party notices. See `UPSTREAM.md`, `CHANGELOG.md`, `LICENSE` and the bundled notices in the [matching source artifact](https://github.com/moh10101/Kinetix/releases/download/v1.04/Kinetix-v1.04-source.zip).
 
-Release titles use **Kinetix v1.00**, **Kinetix v1.01**, **Kinetix v1.02**, **Kinetix v1.03** and so on. Increment the two-digit suffix for each new build, including v1.09 to v1.10. Track the upstream version separately.
+Release titles use **Kinetix v1.00**, **Kinetix v1.01**, **Kinetix v1.02**, **Kinetix v1.03**, **Kinetix v1.04** and so on. Increment the two-digit suffix for each new build, including v1.09 to v1.10. Track the upstream version separately.
 
-Maintainers can run the [Windows build workflow](https://github.com/moh10101/Kinetix/actions/workflows/kinetix.yml) to reconstruct the source snapshot, apply the [performance](patches/hq.patch), [startup](patches/startup-102.patch), [GPU](patches/gpu-103.patch) and [graphics mode](patches/unified-103.patch) patches, test the frontend and build a matched launcher and runner. Before redistribution, test startup, shader preparation and gameplay on Windows. Supply corresponding source with the binaries and exclude game files, saves, personal settings, caches and proprietary runtime downloads.
+Maintainers can run the [Windows build workflow](https://github.com/moh10101/Kinetix/actions/workflows/kinetix.yml) to reconstruct the source snapshot, apply the [performance](patches/hq.patch), [startup](patches/startup-102.patch), [GPU](patches/gpu-103.patch) and [graphics mode](patches/unified-103.patch) and [shader verification](patches/shader-104.patch) patches, test the frontend and build a matched launcher and runner. Before redistribution, test startup, shader preparation and gameplay on Windows. Supply corresponding source with the binaries and exclude game files, saves, personal settings, caches and proprietary runtime downloads.
