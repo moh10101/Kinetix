@@ -1,0 +1,62 @@
+name: Publish Kinetix v1.04 unified Windows launcher
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-104.yml']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Publish and verify before archiving the previous build
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$GH_REPO"
+          player=Kinetix-v1.04-Windows-x64.zip
+          source=Kinetix-v1.04-source.zip
+          gh api "$api/actions/artifacts/17224314886/zip" > "$player"
+          gh api "$api/actions/artifacts/17225492392/zip" > bundle.zip
+          echo "df6811749c3c1d700ebba5fd27375dfc1634b5c3817f0545d2dc9fccab983257  $player" | sha256sum -c -
+          echo "56e07e40f57909620b90b23942cf71badb5784d0bcc374c7d54c90cc1816f406  bundle.zip" | sha256sum -c -
+          unzip -p bundle.zip Kinetix-fixed-source.zip > "$source"
+          unzip -tq "$player"
+          unzip -tq "$source"
+          sha256sum "$player" "$source" > SHA256SUMS.txt
+          cat > notes.md <<EOF
+          **[Download Kinetix v1.04 for Windows x64](https://github.com/$GH_REPO/releases/download/v1.04/$player)**
+
+          **Shader verification fix for all presets and GPUs.** The launcher now checks the actual compiled shader pack. All 183 shipped files were verified against the launcher. Damaged or missing files still trigger a warning.
+
+          Upgrading from v1.00–v1.03? Extract into a new folder. Under Settings → Folders, check that Kinetix core points to KinetixCore.exe in the new folder. Keep your existing game and data directories. No shader cache reset is needed.
+
+          One Windows download for every preset. No separate editions or compiler required.
+
+          1. Extract the entire ZIP into a new folder. Keep your game and saves in place. Open Kinetix.exe.
+          2. Open **System → Graphics adapter**. Pick Auto or the GPU you want by name. Manual selection applies to shader preparation and gameplay. Missing selected devices block launch until you reselect a GPU.
+          3. Check the VRAM reading and install recommended runtimes. Open **Play → Graphics mode** and choose Balanced for lower GPU load or Quality for finer detail.
+          4. Choose any preset. Reapply the preset after switching GPU brands. Max Visuals targets 30 FPS in Balanced or 45 FPS in Quality.
+          5. Select **Prepare & play**. The launcher closes when the runner signals readiness.
+
+          Windows builds passed 241 frontend tests. Actual GPU switching and performance require testing on your hardware. The runner retains the upstream version 0.7.7.
+
+          [Setup guide](https://github.com/$GH_REPO#installation) · [Build commit](https://github.com/$GH_REPO/commit/b8bbb35210c60f20646eeded8149db17f15e08ed)
+
+          Based on VODKA 0.7.7 by skuza and contributors. Matching GPL source and notices are in $source. Game and proprietary runtimes separate.
+          EOF
+          if ! gh release view v1.04 >/dev/null 2>&1; then
+            gh release create v1.04 --target "$GITHUB_SHA" --latest --title "Kinetix v1.04" --notes-file notes.md "$player" "$source" SHA256SUMS.txt
+          fi
+          gh release download v1.04 -D check
+          (cd check && sha256sum -c ../SHA256SUMS.txt)
+          gh api "$api/releases/latest" --jq .tag_name | grep -Fx v1.04
+          for tag in v1.03; do
+            id=$(gh api "$api/releases/tags/$tag" --jq .id)
+            gh api --method PATCH "$api/releases/$id" -F draft=true -f name="Archived - Kinetix $tag (use v1.04)" --jq '.draft' | grep -Fx true
+          done
+          gh api "$api/releases" --jq '.[] | select(.draft==false) | .tag_name'
