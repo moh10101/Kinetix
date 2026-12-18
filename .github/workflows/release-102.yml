@@ -1,0 +1,55 @@
+name: Publish Kinetix v1.02 startup fix
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-102.yml']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Publish and verify before retiring the broken Windows releases
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$GH_REPO"
+          player=Kinetix-v1.02-Windows-x64.zip
+          source=Kinetix-v1.02-source.zip
+          gh api "$api/actions/artifacts/17217183370/zip" > "$player"
+          gh api "$api/actions/artifacts/17216864365/zip" > bundle.zip
+          echo "d62a68709f59a52c5e3878c1a085dc4f0bea2b9de39c0d29149c31686d3a09d6  $player" | sha256sum -c -
+          echo "aa568dd1543c983b1362811205dcab51ccaff2d3de1b99f9d9778198a9752b26  bundle.zip" | sha256sum -c -
+          unzip -p bundle.zip Kinetix-fixed-source.zip > "$source"
+          unzip -tq "$player"
+          unzip -tq "$source"
+          sha256sum "$player" "$source" > SHA256SUMS.txt
+          cat > notes.md <<EOF
+          **[Download Kinetix v1.02 for Windows x64](https://github.com/$GH_REPO/releases/download/v1.02/$player)**
+
+          Fixes the startup error that left Play blank and the launcher controls unresponsive in v1.00 and v1.01. Includes the HQ graphics presets.
+
+          1. Close any frozen launcher with Alt+F4 or end Kinetix.exe in Task Manager.
+          2. Extract the entire new Windows ZIP into a fresh folder. Leave saves and game files in place.
+          3. Start Kinetix.exe directly. Check the sidebar shows v1.02 and replace old shortcuts. The runner retains upstream version 0.7.7.
+          4. Select your game folder and verify the data location. The launcher exits once the runner reports readiness.
+
+          [Setup guide](https://github.com/$GH_REPO#installation) · [Build commit](https://github.com/$GH_REPO/commit/92ee36955822cbc1518161c0c3770fadfa28775c)
+
+          Based on VODKA 0.7.7 by skuza and contributors. Matching GPL source and notices are in $source. Game and proprietary runtimes separate.
+          EOF
+          if ! gh release view v1.02 >/dev/null 2>&1; then
+            gh release create v1.02 --target "$GITHUB_SHA" --latest --title "Kinetix v1.02" --notes-file notes.md "$player" "$source" SHA256SUMS.txt
+          fi
+          gh release download v1.02 -D check
+          (cd check && sha256sum -c ../SHA256SUMS.txt)
+          gh api "$api/releases/latest" --jq .tag_name | grep -Fx v1.02
+          for tag in v1.00 v1.01; do
+            id=$(gh api "$api/releases/tags/$tag" --jq .id)
+            gh api --method PATCH "$api/releases/$id" -F draft=true -f name="Withdrawn - Kinetix $tag (use v1.02)" --jq '.draft' | grep -Fx true
+          done
+          gh api "$api/releases" --jq '.[] | select(.draft==false) | .tag_name'
