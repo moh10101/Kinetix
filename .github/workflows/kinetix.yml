@@ -49,6 +49,10 @@ jobs:
           [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
           git -C $work -c core.autocrlf=false apply --whitespace=error $patch
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $patch = Join-Path $PWD 'patches/gpu-103.patch'
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
+          git -C $work -c core.autocrlf=false apply --whitespace=error $patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Move-Item $work Kinetix
           tar.exe -a -cf Kinetix-fixed-source.zip Kinetix
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
