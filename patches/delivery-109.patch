@@ -1,0 +1,393 @@
+diff --git a/.github/workflows/kinetix.yml b/.github/workflows/kinetix.yml
+index 11c9523..cee19a5 100644
+--- a/.github/workflows/kinetix.yml
++++ b/.github/workflows/kinetix.yml
+@@ -19,6 +19,10 @@ jobs:
+           node-version: '24'
+       - name: Prepare build tools
+         run: |
++          if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
++            choco install nsis --yes --no-progress
++            if ($LASTEXITCODE) { exit $LASTEXITCODE }
++          }
+           npm install --global pnpm@11.21.0
+           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+           rustup show active-toolchain
+@@ -30,12 +34,21 @@ jobs:
+         run: |
+           $zips = @(Get-ChildItem dist -Recurse -Filter Kinetix-Windows-x64.zip)
+           if ($zips.Count -ne 1) { throw 'Expected one verified Kinetix package' }
++          New-Item -ItemType Directory -Path packages | Out-Null
++          foreach ($item in 'Kinetix-v1.09-Setup.exe','Kinetix-Windows-x64.zip','SHA256SUMS.txt') {
++            Copy-Item -LiteralPath (Join-Path $zips[0].DirectoryName $item) -Destination packages -ErrorAction Stop
++          }
+           Expand-Archive -LiteralPath $zips[0].FullName -DestinationPath player
+           foreach ($name in 'Kinetix.exe','KinetixCore.exe','START-HERE.txt','shader-replace') {
+             if (!(Test-Path -LiteralPath "player/$name")) { throw "Missing $name" }
+           }
+           .\player\KinetixCore.exe --version
+           if ($LASTEXITCODE) { exit $LASTEXITCODE }
++      - uses: actions/upload-artifact@v4
++        with:
++          name: Kinetix-v1.09-install
++          path: packages/
++          if-no-files-found: error
+       - uses: actions/upload-artifact@v4
+         with:
+           name: Kinetix-Windows-x64
+diff --git a/Build-Kinetix.cmd b/Build-Kinetix.cmd
+index 522bfcd..d1e2c3d 100644
+--- a/Build-Kinetix.cmd
++++ b/Build-Kinetix.cmd
+@@ -8,6 +8,6 @@ if errorlevel 1 (
+  pause
+  exit /b 1
+ )
+-echo Release ready in dist. Distribute the Kinetix-Windows-x64 ZIP with matching source.
++echo Installer and portable ZIP ready in dist. Include matching source when distributing.
+ start "" "%~dp0dist"
+ pause
+diff --git a/README.md b/README.md
+index 4ce429d..52cbeb3 100644
+--- a/README.md
++++ b/README.md
+@@ -22,6 +22,6 @@ Kinetix keeps the existing Windows data location and uses a separate kinetix-con
+ 
+ ## Maintainers
+ 
+-Run the manual Kinetix Windows workflow in GitHub Actions or double-click Build-Kinetix.cmd on the build PC. The latter requires Windows x64, Rust via rustup with the pinned MSVC toolchain, Visual Studio C++ x64 build tools, Windows SDK with x64 DXC, Node 24 and pnpm 11. The build downloads locked dependencies, checks the frontend, builds the two Rust programs and verifies matching build IDs and shader outputs. Find the ZIP under dist in a new build-specific directory. Users only need the resulting binary ZIP.
++Run the manual Kinetix Windows workflow in GitHub Actions or double-click Build-Kinetix.cmd on the build PC. The latter requires Windows x64, Rust via rustup with the pinned MSVC toolchain, Visual Studio C++ x64 build tools, Windows SDK with x64 DXC, Node 24, pnpm 11 and NSIS 3. The build downloads locked dependencies, checks the frontend, builds the two Rust programs and verifies matching build IDs and shader outputs. Find the per-user installer, portable ZIP and checksums under dist in a new build-specific directory. Pass -SkipInstaller to the PowerShell script for a portable-only build.
+ 
+ Before publishing, verify both executables start on Windows, run the shader preparation and game tests, and publish the exact corresponding source with the binaries. Do not distribute game files, saves, personal settings, caches or proprietary runtime downloads. GPL-3.0-or-later applies to the fork, subject to the upstream third-party notices.
+diff --git a/START-HERE.txt b/START-HERE.txt
+index c6390e6..7c4f008 100644
+--- a/START-HERE.txt
++++ b/START-HERE.txt
+@@ -1,8 +1,13 @@
+-KINETIX  /  Windows x64  /  v1.08 (VODKA 0.7.7)
++KINETIX  /  Windows x64  /  v1.09 (VODKA 0.7.7)
++
++WINDOWS INSTALLATION
++Use Kinetix-v1.09-Setup.exe from a completed Windows build. It installs
++under your Windows account. Launch Kinetix from the Start menu and go to
++step 3. To use the portable ZIP instead, start with step 1.
+ 
+ FIRST RUN
+ 1. Plug in your laptop. Extract the ENTIRE player ZIP to a new writable folder
+-   on a local SSD, for example C:\Games\Kinetix-v1.08. Keep your old folder.
++   on a local SSD, for example C:\Games\Kinetix-v1.09. Keep your old folder.
+    Keep KinetixCore.exe, the DLLs and shader-replace beside Kinetix.exe.
+ 2. Double-click Kinetix.exe. No compiler is required. Windows x64, WebView2,
+    compatible D3D12 hardware and drivers are required. The game and proprietary
+@@ -67,25 +72,27 @@ Wait for its 30-second warmup and drive for 120 seconds without pausing.
+ Run FPS / low shows average base FPS and 1% low. The next line counts
+ frames over 50 ms and shows the longest frame in ms. These results stay
+ visible until you close the panel. Cycle back to Full to restart. A completed run writes one local summary to the cache.
+-On reopening within 24 hours, the tuner can prefill the numbers for a
+-matching test preset, GPU and profile. Check the result, rate it, then save.
+-If you changed settings in-game, discard those readings. Menus and loading during the test count too. Reopen Kinetix
+-with the tested preset unchanged. Save those readings and rate clarity
+-from 1 (poor) to 5 (excellent). Repeat for all three profiles, ideally
+-three times per profile. Undo removes the latest result for this GPU/profile.
++Reopen within 24 hours. The launcher saves the latest matching completed
++Test Q, Test B or Test X result once per launch. Image ratings are optional.
++Use Undo if you paused or changed settings. Runs are local to the GPU
++and profile. Menus and loading screens count towards frame times.
+ Test Q and B compare Series S Quality and Balanced. Test X uses Series X
+ Quality, High GI and full draw distance. All keep RT and FG off, 1080p,
+ 50% crowds and traffic and a 60 FPS cap. Apply best so far selects the
+ measured profile, including its cap. Lower the cap manually if needed.
+ The UCB1 model uses local results only. Its score weights 1% low up to
+ 45 FPS (50%), average up to 50 FPS (20%) and image rating (30%).
++Without a rating the tuner uses FPS and lows. Long frames lower the score.
+ Try next favors under-tested choices. No background monitor is installed.
+ Benchmark method adapted from https://github.com/VGLALALA/vodka-rdna
+ 
+ OPTIMIZE & PLAY
+ The first launch uses Stable 30. Test Q, Test B and Test X are optional.
+ For each profile the tuner considers the latest three saved runs. It needs
+-at least two with a mean image score of 4/5, all averages at least 33 FPS
++at least two runs. Any ratings must average 4/5 or above. Balanced needs
++a rating before automatic selection. Runs with over three frames longer
++than 50 ms or a worst frame above 100 ms block automatic promotion.
++All recent runs must have averages of at least 33 FPS
+ and all lows at least 30 FPS. It selects the highest scoring eligible profile.
+ A 45 cap requires lows of 45 or more and a mean of at least 48. A 50 cap
+ requires lows of 50 or more and a mean of at least 53. With verified DLSS
+diff --git a/crates/larp-gpu/src/mips.rs b/crates/larp-gpu/src/mips.rs
+index c804db5..e3a0d32 100644
+--- a/crates/larp-gpu/src/mips.rs
++++ b/crates/larp-gpu/src/mips.rs
+@@ -1485,6 +1485,14 @@ pub(crate) fn prepare_burst(ops: &[Op]) {
+             }))
+             .collect()
+     });
++    // Speculative work only. Keep the normal drain responsible for the rest.
++    // Sample once per large burst, never per texture or while holding a queue lock.
++    let count = match crate::pipeline::avail_memory_headroom() {
++        Some((commit, free)) if commit.min(free) < 2_u64 << 30 => return,
++        Some((commit, free)) if commit.min(free) < 4_u64 << 30 => helpers.len().min(1),
++        _ => helpers.len(),
++    };
++    let helpers = &helpers[..count];
+     let share = pending.len().div_ceil(helpers.len() + 1);
+     for (helper, chunk) in helpers.iter().zip(pending.chunks(share)) {
+         let _ = helper.give(chunk.to_vec());
+@@ -1634,7 +1642,7 @@ impl<T> WorkQueue<T> {
+     fn new(capacity: usize) -> Self {
+         Self {
+             capacity,
+-            state: Mutex::new(QueueState { jobs: VecDeque::new(), closed: false }),
++            state: Mutex::new(QueueState { jobs: VecDeque::with_capacity(capacity), closed: false }),
+             ready: Condvar::new(),
+         }
+     }
+diff --git a/launcher/src/tuner.ts b/launcher/src/tuner.ts
+index a6bdea2..60d1627 100644
+--- a/launcher/src/tuner.ts
++++ b/launcher/src/tuner.ts
+@@ -2,12 +2,12 @@
+ const names = { testQ: 'Quality', testB: 'Balanced', testX: 'Series X detail' }
+ type Arm = keyof typeof names
+ const arms = Object.keys(names) as Arm[]
+-type Run = { id: Arm; avg: number; low: number; rating: number }
++type Run = { id: Arm; avg: number; low: number; rating?: number; end?: number; hitches?: number; worst?: number }
+ 
+ function valid(r: Run) {
+-  return r && arms.includes(r.id) && [r.avg, r.low, r.rating].every(Number.isFinite)
++  return r && arms.includes(r.id) && [r.avg, r.low].every(Number.isFinite)
+     && r.avg <= 65 && r.low > 0 && r.low <= r.avg
+-    && Number.isInteger(r.rating) && r.rating >= 1 && r.rating <= 5
++    && (r.rating === undefined || (Number.isInteger(r.rating) && r.rating >= 1 && r.rating <= 5))
+ }
+ 
+ export function learn(runs: Run[]) {
+@@ -16,10 +16,15 @@ export function learn(runs: Run[]) {
+     const data = samples.filter(r => r.id === id)
+     const n = data.length
+     const mean = (f: (r: Run) => number) => data.reduce((s,r) => s + f(r), 0) / (n || 1)
+-    const score = mean(r => .5 * Math.min(1, r.low / 45) + .2 * Math.min(1, r.avg / 50)
+-      + .3 * (r.rating - 1) / 4)
++    const rated = data.flatMap(r => r.rating === undefined ? [] : [r.rating])
++    const rating = rated.length ? rated.reduce((a,b) => a + b, 0) / rated.length : null
++    const score = mean(r => {
++      const speed = .5 * Math.min(1, r.low / 45) + .2 * Math.min(1, r.avg / 50)
++      const base = r.rating === undefined ? speed / .7 : speed + .3 * (r.rating - 1) / 4
++      return Math.max(0, base - Math.min(.35, (r.hitches ?? 0) * .02 + Math.max(0, (r.worst ?? 0) - 75) / 1000))
++    })
+     const upper = n ? score + Math.sqrt(2 * Math.log(samples.length) / n) : Infinity
+-    return { id, n, score, upper, avg: mean(r => r.avg), low: mean(r => r.low), rating: mean(r => r.rating) }
++    return { id, n, score, upper, avg: mean(r => r.avg), low: mean(r => r.low), rating }
+   })
+   const next = rows.reduce((a,b) => b.upper > a.upper ? b : a)
+   const best = rows.every(r => r.n) ? rows.reduce((a,b) => b.score > a.score ? b : a) : null
+@@ -51,7 +56,17 @@ export function loadRun(raw: number[] | null) {
+     if (!marker || !Number.isFinite(marker.started) || end < marker.started || end > Date.now()
+         || Date.now() - end > 86400000 || low <= 0 || avg < low || avg > 65
+         || !Number.isInteger(hitches) || hitches < 0 || worst <= 0) return
++    if (!marker.gpu || !marker.profile || typeof marker.gpu !== 'string' || typeof marker.profile !== 'string') return
+     capture = { ...marker, avg, low, hitches, worst }
++    if (arms.includes(marker.active)) {
++      const key = JSON.stringify(['kinetix.tuner.106', marker.gpu, marker.profile])
++      const history = read(key)
++      if (!history.some(r => r.end === end)) {
++        history.push({ id: marker.active, end, avg, low, hitches, worst })
++        localStorage.setItem(key, JSON.stringify(history.slice(-120)))
++      }
++      localStorage.removeItem(markerKey)
++    }
+   } catch { /* Ignore stale history. */ }
+ }
+ 
+@@ -65,29 +80,36 @@ export function tunerPanel(gpu: string, profile: string, active?: string) {
+   const live = arms.find(a => a === active)
+   const measured = capture && capture.gpu === gpu && capture.profile === profile && capture.active === active ? capture : undefined
+   return `<details class="tuner"><summary>Local AI tuner · ${runs.length} ${runs.length === 1 ? "run" : "runs"}</summary>
+-    <p>Use the same route with warm shaders. Cycle F9 to Full at the start of your route. After the 30-second warmup and 120-second test, note the Run FPS and Run low, then reopen the launcher. Enter base FPS only. All tests use 1080p, a 60 FPS cap and no frame generation.</p>
+-    ${rows.map(r => `<div>${names[r.id]} · ${r.n} ${r.n === 1 ? "run" : "runs"}${r.n ? ' · ' + r.avg.toFixed(1) + ' FPS · 1% low ' + r.low.toFixed(1) + ' · image ' + r.rating.toFixed(1) + '/5' : ''}</div>`).join('')}
++    <p>Use the same route with warm shaders. Cycle F9 to Full at the start of your route. After the 30-second warmup and 120-second test, reopen the launcher. Completed test runs are saved automatically. Undo any run interrupted by a menu or loading screen. All tests use 1080p, a 60 FPS cap and no frame generation.</p>
++    ${rows.map(r => `<div>${names[r.id]} · ${r.n} ${r.n === 1 ? "run" : "runs"}${r.n ? ' · ' + r.avg.toFixed(1) + ' FPS · 1% low ' + r.low.toFixed(1) + (r.rating === null ? '' : ' · image ' + r.rating.toFixed(1) + '/5') : ''}</div>`).join('')}
+     <p>${pick(next.id, 'Try next')} ${best ? pick(best.id, 'Apply best so far') : 'Test all three to compare.'}</p>
+     ${best && best.low < 30 ? '<p>Best score still dips below 30 FPS. Try Stable 30 and check shader preparation.</p>' : ''}
+     ${measured ? `<p>Last run · ${measured.avg.toFixed(1)} FPS · 1% low ${measured.low.toFixed(1)} · ${measured.hitches} frames over 50 ms · worst ${measured.worst.toFixed(1)} ms</p>` : ''}
+-    ${live ? `<div>Record ${names[live]} only if you just tested it.</div>
++    ${live ? `<div>${names[live]} · ${measured ? "Saved automatically. Optional image rating below." : "Manual entry"}</div>
+       <label>Average FPS <input type="number" step="any" data-tune="avg" value="${measured?.avg.toFixed(2) ?? ''}"></label>
+       <label>1% low <input type="number" step="any" data-tune="low" value="${measured?.low.toFixed(2) ?? ''}"></label>
+-      <label>Image (1–5) <input type="number" min="1" max="5" data-tune="rating"></label>
+-      <button type="button" class="btn sm" data-action="tune-save" data-profile="${live}">Save result</button>` : ''}
++      <label>Image (optional, 1–5) <input type="number" min="1" max="5" data-tune="rating"></label>
++      <button type="button" class="btn sm" data-action="tune-save" data-profile="${live}">${measured ? "Update result" : "Save result"}</button>` : ''}
+     ${runs.length ? '<button type="button" class="btn sm" data-action="tune-undo">Undo last result</button>' : ''}
+-    <small>Local only · 50% lows, 30% image, 20% average FPS</small></details>`
++    <small>Local only · prioritizes 1% lows and penalizes long frames</small></details>`
+ }
+ 
+ export function recordRun(button: HTMLButtonElement, gpu: string, profile: string, active?: string) {
+   const key = JSON.stringify(['kinetix.tuner.106', gpu, profile])
+   const runs = read(key)
+-  if (button.dataset.action === 'tune-undo') runs.pop()
++  if (button.dataset.action === 'tune-undo') {
++    runs.pop()
++    capture = undefined
++  }
+   else {
+     const number = (field: string) => button.closest('details')?.querySelector<HTMLInputElement>(`[data-tune="${field}"]`)?.valueAsNumber ?? NaN
+-    const run = { id: button.dataset.profile as Arm, avg: number('avg'), low: number('low'), rating: number('rating') }
++    const image = number('rating')
++    const run: Run = { id: button.dataset.profile as Arm, avg: number('avg'), low: number('low'), rating: Number.isNaN(image) ? undefined : image }
+     if (!valid(run) || active !== run.id) throw Error('Check test preset, average FPS (up to 65), 1% low and image score (1–5).')
+-    runs.push(run)
++    const last = runs.at(-1)
++    if (capture && capture.gpu === gpu && capture.profile === profile && capture.active === active && last?.end && last.id === run.id) {
++      runs[runs.length - 1] = { ...last, ...run }
++    } else runs.push(run)
+   }
+   localStorage.setItem(key, JSON.stringify(runs))
+   if (capture && capture.gpu === gpu && capture.profile === profile && capture.active === active && button.dataset.action === 'tune-save') {
+@@ -101,8 +123,8 @@ export function autoPlan(gpu: string, profile: string, allowFg: boolean) {
+   let history: Run[] = []
+   try { history = read(JSON.stringify(['kinetix.tuner.106', gpu, profile])) } catch { /* cold start */ }
+   const recent = arms.flatMap(id => history.filter(run => run.id === id).slice(-3))
+-  const choices = learn(recent).rows.filter(row => row.n >= 2 && row.rating >= 4 &&
+-    recent.filter(run => run.id === row.id).every(run => run.low >= 30 && run.avg >= 33))
++  const choices = learn(recent).rows.filter(row => row.n >= 2 && (row.rating === null ? row.id !== 'testB' : row.rating >= 4) &&
++    recent.filter(run => run.id === row.id).every(run => run.low >= 30 && run.avg >= 33 && (run.hitches ?? 0) <= 3 && (run.worst ?? 0) <= 100))
+   const best = choices.sort((a, b) => b.score - a.score)[0]
+   if (!best) return { id: 'stable', cap: '30', fg: false }
+   const floor = Math.min(...recent.filter(run => run.id === best.id).map(run => run.low))
+diff --git a/launcher/src/updates.ts b/launcher/src/updates.ts
+index d507fb2..78860d9 100644
+--- a/launcher/src/updates.ts
++++ b/launcher/src/updates.ts
+@@ -33,7 +33,7 @@ function releaseSummary(info: UpdateInfo): string {
+ 
+ function updateMenu(): string {
+   if (state.boot.platform?.archive === 'Kinetix-Windows-x64.zip') {
+-    return `<div class="kinetix-version">Kinetix · v1.08</div>`
++    return `<div class="kinetix-version">Kinetix · v1.09</div>`
+   }
+   return `<button type="button" class="rail-update-btn" id="rail-update-btn" popovertarget="update-menu"
+       aria-label="${tx('Kinetix version')}"></button>
+diff --git a/scripts/build-release.ps1 b/scripts/build-release.ps1
+index f39af4a..1cc0891 100644
+--- a/scripts/build-release.ps1
++++ b/scripts/build-release.ps1
+@@ -13,7 +13,7 @@ Cargo output directory. Defaults to CARGO_TARGET_DIR, then the checkout's target
+ The launcher is built into <TargetDir>\launcher.
+ .PARAMETER KinetixSnapshot
+ Build the portable Kinetix Windows ZIP from an extracted source snapshot.
+-Uses a fresh ID and separate output folder. No Git metadata or installer required.
++Uses a fresh ID and separate output folder. No Git metadata required. Use -SkipInstaller for a portable-only build.
+ .PARAMETER SkipBuild
+ Packages existing builds. Both must carry a build ID of the current commit, from the same run
+ of this script.
+@@ -50,7 +50,6 @@ param(
+ 
+ $ErrorActionPreference = 'Stop'
+ if ($WithLinux) { throw 'This edition packages Windows x64 only.' }
+-$SkipInstaller = $true
+ if ($Help) {
+     Get-Help $PSCommandPath -Detailed
+     return
+@@ -170,7 +169,6 @@ $launcherDir = Join-Path $repo 'launcher'
+ # The commit being released, and a clean checkout so the build matches it.
+ if ($KinetixSnapshot) {
+     if ($SkipBuild -or $WithLinux -or $BuildId) { throw 'KinetixSnapshot requires a fresh Windows build.' }
+-    $SkipInstaller = $true
+     # Personal ZIP builds have no Git metadata. Use a unique local build identity.
+     $commit = [guid]::NewGuid().ToString('N')
+     Write-Host "Building Kinetix 0.7.7 for Windows x64. Build ID prefix $($commit.Substring(0,12))"
+@@ -382,7 +380,7 @@ foreach ($source in $sources) {
+ 
+ $package = 'Kinetix-Windows-x64'
+ $zipName = "$package.zip"
+-$setupName = 'VODKA-Setup.exe'
++$setupName = 'Kinetix-v1.09-Setup.exe'
+ $linuxName = 'vodka-linux-x86_64.tar.gz'
+ $dist = Join-Path $repo 'dist'
+ $dist = Join-Path $dist $buildId
+@@ -515,7 +513,7 @@ try {
+         }
+         Set-Content -LiteralPath $uninstallFiles -Value $deletes -Encoding ascii
+         Invoke-Build $repo @{} {
+-            & $makensis /V2 "/DVERSION=$version" "/DPAYLOAD=$payload" "/DICON=$icon" "/DOUTFILE=$setup" "/DUNINSTALL_FILES=$uninstallFiles" $nsi
++            & $makensis /V2 "/DVERSION=1.09" "/DPAYLOAD=$payload" "/DICON=$icon" "/DOUTFILE=$setup" "/DUNINSTALL_FILES=$uninstallFiles" $nsi
+         }
+         if (-not (Test-Path -LiteralPath $setup -PathType Leaf) -or (Get-Item -LiteralPath $setup).Length -lt 1MB) {
+             throw "NSIS installer '$setup' is missing or unexpectedly small."
+diff --git a/scripts/vodka-setup.nsi b/scripts/vodka-setup.nsi
+index d64ad4a..387b553 100644
+--- a/scripts/vodka-setup.nsi
++++ b/scripts/vodka-setup.nsi
+@@ -1,9 +1,8 @@
+-; VODKA per-user Windows installer (NSIS 3.x / MUI2)
++; Kinetix per-user Windows installer (NSIS 3.x / MUI2)
+ ; Built by scripts\build-release.ps1 with:
+-;   /DVERSION=x.y.z /DPAYLOAD=<staged-vodka-win64-dir> /DICON=<icon.ico> /DOUTFILE=<VODKA-Setup.exe>
++;   /DVERSION=x.y.z /DPAYLOAD=<staged-vodka-win64-dir> /DICON=<icon.ico> /DOUTFILE=<Kinetix-Setup.exe>
+ ;
+-; Installs into %LOCALAPPDATA%\VODKA (no admin / UAC required) so VODKA's
+-; built-in self-updater can update vodka-launcher.exe and vodka.exe in place.
++; Per-user install independent of the original VODKA application.
+ 
+ Unicode True
+ 
+@@ -22,8 +21,8 @@ Unicode True
+   !error "OUTFILE must be defined (/DOUTFILE=path)"
+ !endif
+ 
+-!define APP_NAME "VODKA"
+-!define PUBLISHER "skuza-oss"
++!define APP_NAME "Kinetix"
++!define PUBLISHER "Kinetix contributors"
+ !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
+ !define APP_KEY "Software\${APP_NAME}"
+ 
+@@ -42,7 +41,7 @@ ShowUnInstDetails show
+ !define MUI_UNICON "${ICON}"
+ !define MUI_WELCOMEPAGE_TITLE "Install ${APP_NAME} ${VERSION}"
+ !define MUI_WELCOMEPAGE_TEXT "This wizard installs ${APP_NAME} and its launcher into your user folder (no administrator rights needed).$\r$\n$\r$\nAfter installation, launch ${APP_NAME} from your Desktop or Start Menu shortcut to set up your files and start playing."
+-!define MUI_FINISHPAGE_RUN "$INSTDIR\vodka-launcher.exe"
++!define MUI_FINISHPAGE_RUN "$INSTDIR\Kinetix.exe"
+ !define MUI_FINISHPAGE_RUN_TEXT "Launch ${APP_NAME}"
+ !define MUI_FINISHPAGE_NOAUTOCLOSE
+ 
+@@ -62,6 +61,7 @@ Section "Install" SecInstall
+ 
+   ; Copy only the release payload; never delete user-downloaded runtimes
+   ; (dlss, fsr, streamline, D3D12, xess, mfg, mods, bindings.ini) on upgrade.
++  SetOverwrite on
+   File /r "${PAYLOAD}\*.*"
+ 
+   ; Save install dir for future upgrades
+@@ -78,7 +78,7 @@ Section "Install" SecInstall
+   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${APP_NAME}"
+   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
+   WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "${PUBLISHER}"
+-  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\vodka-launcher.exe,0"
++  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\Kinetix.exe,0"
+   WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
+   WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+   WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
+@@ -88,9 +88,9 @@ Section "Install" SecInstall
+ 
+   ; Start Menu and Desktop shortcuts (WorkingDirectory = $INSTDIR)
+   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
+-  CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\vodka-launcher.exe" "" "$INSTDIR\vodka-launcher.exe" 0
++  CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\Kinetix.exe" "" "$INSTDIR\Kinetix.exe" 0
+   CreateShortCut "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk" "$INSTDIR\Uninstall.exe"
+-  CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\vodka-launcher.exe" "" "$INSTDIR\vodka-launcher.exe" 0
++  CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\Kinetix.exe" "" "$INSTDIR\Kinetix.exe" 0
+ SectionEnd
+ 
+ Section "Uninstall"
+@@ -100,7 +100,7 @@ Section "Uninstall"
+   Delete "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk"
+   RMDir "$SMPROGRAMS\${APP_NAME}"
+ 
+-  ; Remove only files/folders installed by VODKA (preserve user files if any)
++  ; Remove only files/folders installed by Kinetix (preserve user files if any)
+   !include "${UNINSTALL_FILES}"
+   Delete "$INSTDIR\Uninstall.exe"
+   RMDir "$INSTDIR\shader-replace"
