@@ -39,6 +39,8 @@ jobs:
 
           $5
 
+          Built from https://github.com/$GH_REPO/commit/$target . The release tag identifies the publishing workflow snapshot.
+
           ### Install and play
 
           1. Extract the complete Windows ZIP into a fresh folder. Keep the two editions separate.
@@ -53,9 +55,9 @@ jobs:
           Based on VODKA 0.7.7 by skuza and contributors. See Kinetix-$edition-source.zip for the corresponding build source, GPL license and notices. The automatic GitHub source archives contain the build repository.
           EOF
             if ! gh release view "$tag" >/dev/null 2>&1; then
-              gh release create "$tag" --target "$target" --title "Kinetix 0.7.7 — $edition" --latest="$latest" --notes-file notes.md "Kinetix-$edition-Windows-x64.zip" "Kinetix-$edition-source.zip" "$edition-SHA256SUMS.txt"
+              gh release create "$tag" --target "$GITHUB_SHA" --title "Kinetix 0.7.7 — $edition" --latest="$latest" --notes-file notes.md "Kinetix-$edition-Windows-x64.zip" "Kinetix-$edition-source.zip" "$edition-SHA256SUMS.txt"
             fi
-            gh release view "$tag" --json url,isDraft,assets,targetCommitish | jq -e --arg target "$target" 'select(.isDraft == false and .targetCommitish == $target and (.assets|length)==3) | {url,files:[.assets[].name]}'
+            gh release view "$tag" --json url,isDraft,assets,targetCommitish | jq -e --arg target "$GITHUB_SHA" 'select(.isDraft == false and .targetCommitish == $target and (.assets|length)==3) | {url,files:[.assets[].name]}'
             mkdir "$edition"
             gh release download "$tag" -D "$edition"
             (cd "$edition" && sha256sum -c "../$edition-SHA256SUMS.txt")
