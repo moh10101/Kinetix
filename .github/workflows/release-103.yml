@@ -1,0 +1,58 @@
+name: Publish Kinetix v1.03 unified Windows launcher
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-103.yml']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Publish and verify before archiving the previous build
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$GH_REPO"
+          player=Kinetix-v1.03-Windows-x64.zip
+          source=Kinetix-v1.03-source.zip
+          gh api "$api/actions/artifacts/17221908471/zip" > "$player"
+          gh api "$api/actions/artifacts/17222407504/zip" > bundle.zip
+          echo "be61fb69271d18d753a515ffaf48b42b527cf08903af59d4aef545bd0771f065  $player" | sha256sum -c -
+          echo "17227d9d6a28bdf290065a198e78ed3f0e3b1ddaf2d7ad3a1bc90d5a6a8470fc  bundle.zip" | sha256sum -c -
+          unzip -p bundle.zip Kinetix-fixed-source.zip > "$source"
+          unzip -tq "$player"
+          unzip -tq "$source"
+          sha256sum "$player" "$source" > SHA256SUMS.txt
+          cat > notes.md <<EOF
+          **[Download Kinetix v1.03 for Windows x64](https://github.com/$GH_REPO/releases/download/v1.03/$player)**
+
+          One Windows download for every preset. No separate editions or compiler required.
+
+          1. Extract the entire ZIP into a new folder. Keep your game and saves in place. Open Kinetix.exe.
+          2. Open **System → Graphics adapter**. Pick Auto or the GPU you want by name. Manual selection applies to shader preparation and gameplay. Missing selected devices block launch until you reselect a GPU.
+          3. Check the VRAM reading and install recommended runtimes. Open **Play → Graphics mode** and choose Balanced for lower GPU load or Quality for finer detail.
+          4. Choose any preset. Reapply the preset after switching GPU brands. Max Visuals targets 30 FPS in Balanced or 45 FPS in Quality.
+          5. Select **Prepare & play**. The launcher closes when the runner signals readiness.
+
+          Windows builds passed 241 frontend tests. Actual GPU switching and performance require testing on your hardware. The runner retains the upstream version 0.7.7.
+
+          [Setup guide](https://github.com/$GH_REPO#installation) · [Build commit](https://github.com/$GH_REPO/commit/06b2409e9381ebcc957d2d0a5e3f86b63eb13f16)
+
+          Based on VODKA 0.7.7 by skuza and contributors. Matching GPL source and notices are in $source. Game and proprietary runtimes separate.
+          EOF
+          if ! gh release view v1.03 >/dev/null 2>&1; then
+            gh release create v1.03 --target "$GITHUB_SHA" --latest --title "Kinetix v1.03" --notes-file notes.md "$player" "$source" SHA256SUMS.txt
+          fi
+          gh release download v1.03 -D check
+          (cd check && sha256sum -c ../SHA256SUMS.txt)
+          gh api "$api/releases/latest" --jq .tag_name | grep -Fx v1.03
+          for tag in v1.02; do
+            id=$(gh api "$api/releases/tags/$tag" --jq .id)
+            gh api --method PATCH "$api/releases/$id" -F draft=true -f name="Archived - Kinetix $tag (use v1.03)" --jq '.draft' | grep -Fx true
+          done
+          gh api "$api/releases" --jq '.[] | select(.draft==false) | .tag_name'
