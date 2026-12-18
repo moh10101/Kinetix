@@ -1,0 +1,378 @@
+diff --git a/START-HERE.txt b/START-HERE.txt
+index 8ac89c9..c6390e6 100644
+--- a/START-HERE.txt
++++ b/START-HERE.txt
+@@ -1,8 +1,8 @@
+-KINETIX  /  Windows x64  /  v1.07 (VODKA 0.7.7)
++KINETIX  /  Windows x64  /  v1.08 (VODKA 0.7.7)
+ 
+ FIRST RUN
+ 1. Plug in your laptop. Extract the ENTIRE player ZIP to a new writable folder
+-   on a local SSD, for example C:\Games\Kinetix-v1.07. Keep your old folder.
++   on a local SSD, for example C:\Games\Kinetix-v1.08. Keep your old folder.
+    Keep KinetixCore.exe, the DLLs and shader-replace beside Kinetix.exe.
+ 2. Double-click Kinetix.exe. No compiler is required. Windows x64, WebView2,
+    compatible D3D12 hardware and drivers are required. The game and proprietary
+@@ -17,7 +17,10 @@ FIRST RUN
+ 5. On Play, check available system RAM. Aim for 8 GiB or more before launch.
+    Close heavy apps if below that. Leave the Windows page file system-managed.
+    The VRAM bar is an estimate. Leave some headroom for Windows and displays.
+-6. On Play, choose Balanced for lower GPU load or Quality for more detail.
++6. After setup, select Optimize & Play for automatic settings, Full shader
++   preparation and launch. Keep your existing cache. For later runs use
++   Play to reuse the prepared profile. For manual setup follow steps 6a and 7.
++6a. On Play, choose Balanced for lower GPU load or Quality for more detail.
+    Start with Stable 30 for a 30 FPS base target without frame generation.
+    It selects Quality, 90% draw, 60% traffic and crowds, Medium GI and full textures.
+    Clarity 30 forces Quality with full textures, High GI, 100% draw,
+@@ -63,8 +66,10 @@ power mode and display. Cycle F9 to Full after loading.
+ Wait for its 30-second warmup and drive for 120 seconds without pausing.
+ Run FPS / low shows average base FPS and 1% low. The next line counts
+ frames over 50 ms and shows the longest frame in ms. These results stay
+-visible until you close the panel. Cycle back to Full to restart. Record
+-the numbers before exiting. Menus and loading during the test count too. Reopen Kinetix
++visible until you close the panel. Cycle back to Full to restart. A completed run writes one local summary to the cache.
++On reopening within 24 hours, the tuner can prefill the numbers for a
++matching test preset, GPU and profile. Check the result, rate it, then save.
++If you changed settings in-game, discard those readings. Menus and loading during the test count too. Reopen Kinetix
+ with the tested preset unchanged. Save those readings and rate clarity
+ from 1 (poor) to 5 (excellent). Repeat for all three profiles, ideally
+ three times per profile. Undo removes the latest result for this GPU/profile.
+@@ -76,3 +81,14 @@ The UCB1 model uses local results only. Its score weights 1% low up to
+ 45 FPS (50%), average up to 50 FPS (20%) and image rating (30%).
+ Try next favors under-tested choices. No background monitor is installed.
+ Benchmark method adapted from https://github.com/VGLALALA/vodka-rdna
++
++OPTIMIZE & PLAY
++The first launch uses Stable 30. Test Q, Test B and Test X are optional.
++For each profile the tuner considers the latest three saved runs. It needs
++at least two with a mean image score of 4/5, all averages at least 33 FPS
++and all lows at least 30 FPS. It selects the highest scoring eligible profile.
++A 45 cap requires lows of 45 or more and a mean of at least 48. A 50 cap
++requires lows of 50 or more and a mean of at least 53. With verified DLSS
++components, Ada and Blackwell RTX systems can use 2x at 30 or 45.
++Unknown or tight VRAM estimates return to Stable 30. Restore graphics
++undoes the last preset change. The game saves stay in their existing folder.
+diff --git a/crates/larp-gpu/src/overlay/perf/benchmark.rs b/crates/larp-gpu/src/overlay/perf/benchmark.rs
+index b846df0..0a86d8a 100644
+--- a/crates/larp-gpu/src/overlay/perf/benchmark.rs
++++ b/crates/larp-gpu/src/overlay/perf/benchmark.rs
+@@ -53,12 +53,25 @@ impl Capture {
+             let tail = count.div_ceil(100);
+             times.select_nth_unstable_by(tail - 1, |a, b| b.total_cmp(a));
+             let fps = |t: &[f32]| t.len() as f64 * 1000.0 / t.iter().map(|&x| f64::from(x)).sum::<f64>();
+-            Report {
++            let report = Report {
+                 fps: fps(&times),
+                 low: fps(&times[..tail]),
+                 hitches: times.iter().filter(|&&ms| ms > 50.0).count(),
+                 worst: times.iter().copied().fold(0.0, f32::max),
++            };
++            #[cfg(not(test))]
++            if let Some(dir) = std::env::var_os("LARP_CACHE_DIR").map(std::path::PathBuf::from).filter(|p| p.is_absolute()) {
++                let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
++                    .unwrap_or_default().as_millis();
++                let payload = format!("[{stamp},{:.4},{:.4},{},{:.4}]", report.fps, report.low, report.hitches, report.worst);
++                let tmp = dir.join(format!("kinetix-{}-{stamp}.tmp", std::process::id()));
++                if std::fs::write(&tmp, payload).is_ok() {
++                    if std::fs::rename(&tmp, dir.join("kinetix-run-v1.json")).is_err() {
++                        let _ = std::fs::remove_file(tmp);
++                    }
++                }
+             }
++            report
+         }))
+     }
+ }
+diff --git a/crates/larp-gpu/src/pipeline/make.rs b/crates/larp-gpu/src/pipeline/make.rs
+index 8aae7b0..73ef001 100644
+--- a/crates/larp-gpu/src/pipeline/make.rs
++++ b/crates/larp-gpu/src/pipeline/make.rs
+@@ -3000,7 +3000,10 @@ fn in_world_worker_cap() -> usize {
+     static CAP: OnceLock<usize> = OnceLock::new();
+     *CAP.get_or_init(|| {
+         let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+-        let default = (logical / 6).clamp(1, 3);
++        // Keep extra workers available for requested pipelines while limiting
++        // speculative compilation alongside streaming on memory-limited PCs.
++        let background = if matches!(total_ram_gib(), Some(0..=16)) { 1 } else { 3 };
++        let default = (logical / 6).clamp(1, background);
+         let cap = std::env::var("LARP_IN_WORLD_PIPELINE_WORKERS")
+             .ok()
+             .and_then(|s| s.trim().parse::<usize>().ok())
+@@ -3315,7 +3318,8 @@ fn worker_count() -> WorkerPlan {
+         Some(n) => n.parse::<usize>().ok().map(|v| v.clamp(1, 32)),
+         None => None,
+     };
+-    let avail_phys = memory_status().map(|m| m.ull_avail_phys);
++    // A driver compile needs commit headroom even when physical RAM is free.
++    let avail_phys = memory_status().map(|m| m.ull_avail_phys.min(m.ull_avail_page_file));
+     let in_world = std::env::var("LARP_IN_WORLD_PIPELINE_WORKERS")
+         .ok().and_then(|n| n.trim().parse::<usize>().ok());
+     let recover = startup_active()
+diff --git a/launcher/src-tauri/src/main.rs b/launcher/src-tauri/src/main.rs
+index 901c0f7..b807bb8 100644
+--- a/launcher/src-tauri/src/main.rs
++++ b/launcher/src-tauri/src/main.rs
+@@ -146,6 +146,17 @@ fn available_ram_bytes() -> Option<u64> {
+     }
+ }
+ 
++#[tauri::command]
++async fn latest_kinetix_run(state: State<'_, Launcher>) -> Option<[f64; 5]> {
++    let base = state.base.clone();
++    async_runtime::spawn_blocking(move || {
++        let path = Config::load(&base).ok()?.paths.cache_dir.join("kinetix-run-v1.json");
++        let meta = path.symlink_metadata().ok()?;
++        if !meta.is_file() || meta.len() > 256 { return None; }
++        serde_json::from_slice::<[f64; 5]>(&std::fs::read(path).ok()?).ok()
++    }).await.ok().flatten()
++}
++
+ #[tauri::command]
+ async fn hardware_info() -> Reply<serde_json::Value> {
+     async_runtime::spawn_blocking(|| {
+@@ -841,6 +852,7 @@ fn main() {
+             platform::check_setup,
+             platform::install_compiler_ipc,
+             platform::import_launcher_settings,
++            latest_kinetix_run,
+             hardware_info,
+             set_gpu,
+             available_ram_bytes,
+diff --git a/launcher/src/graphics-presets.ts b/launcher/src/graphics-presets.ts
+index 101b876..5e4f0f5 100644
+--- a/launcher/src/graphics-presets.ts
++++ b/launcher/src/graphics-presets.ts
+@@ -144,7 +144,7 @@ function backupKey(): string {
+ function rememberGraphics(): boolean {
+   try {
+     const all = [...graphicsPresets(), upscalingPreset(isNvidiaGpu(), 'quality')]
+-    const launch = Object.fromEntries(all.flatMap(p => Object.keys(p.launch))
++    const launch = Object.fromEntries([...all.flatMap(p => Object.keys(p.launch)), 'prepareMode']
+       .map(key => [key, state.config.launch[key as keyof LaunchOptions]]))
+     const settings = Object.fromEntries(all.flatMap(p => Object.keys(p.settings))
+       .map(key => [key, settingValue(key)]))
+@@ -161,6 +161,8 @@ function restoreGraphics(): void {
+     const saved = JSON.parse(localStorage.getItem(backupKey()) ?? 'null') as GraphicsPreset | null
+     if (!saved) throw new Error('No graphics backup for this data folder.')
+     const launch: Partial<LaunchOptions> = {}
++    if (saved.launch.prepareMode === 'full' || saved.launch.prepareMode === 'fast' || saved.launch.prepareMode === 'balanced')
++      launch.prepareMode = saved.launch.prepareMode
+     const settings: Values = {}
+     for (const preset of graphicsPresets()) {
+       for (const key of Object.keys(preset.launch) as (keyof LaunchOptions)[]) {
+@@ -225,4 +227,4 @@ function applyBestPreset(): void {
+   views.refreshSettingsViewPreservingFocus()
+ }
+ 
+-export { applyBestPreset, applyGraphicsPreset, applyPreset, graphicsPresets, matchesPreset, presetOverrides, upscalingPresetLabel }
++export { rememberGraphics, applyBestPreset, applyGraphicsPreset, applyPreset, graphicsPresets, matchesPreset, presetOverrides, upscalingPresetLabel }
+diff --git a/launcher/src/main.ts b/launcher/src/main.ts
+index db64b07..d00c48d 100644
+--- a/launcher/src/main.ts
++++ b/launcher/src/main.ts
+@@ -1,3 +1,4 @@
++import { loadRun } from './tuner'
+ import { editRunner, resolvePendingImport, runRunnerAction } from './runner-actions'
+ import type { DiagnosticLogLine, DiagnosticStatus } from './api/diagnostics'
+ import { listenForProcessStatus } from './api/launcherShell'
+@@ -616,6 +617,7 @@ async function switchGpu(id: string): Promise<void> {
+ async function detectHardware(): Promise<void> {
+   try {
+     state.hardware = await invoke<Hardware>('hardware_info')
++    if (!state.config.linux) loadRun(await invoke<number[] | null>('latest_kinetix_run').catch(() => null))
+   } finally {
+     state.hardwarePending = false
+     if (state.tab === 'Play') {
+diff --git a/launcher/src/pages/play.ts b/launcher/src/pages/play.ts
+index 8e37c6c..b4aeb4d 100644
+--- a/launcher/src/pages/play.ts
++++ b/launcher/src/pages/play.ts
+@@ -201,6 +201,8 @@ function renderPresetRow(): { hint: string; control: string; modes: string } {
+     hint: state.hardwarePending ? t('Detecting…') : current?.description ?? t('Custom mix'),
+     control: `<div class="segmented" style="flex-wrap:wrap;max-width:100%;height:auto" role="radiogroup" aria-label="${tx('Preset')}">${buttons}</div>
+       <button type="button" class="link-btn" data-action="graphics-preset" data-profile="restore"${state.hardwarePending ? ' disabled' : ''}>Restore graphics</button>
++      ${modes && !state.hardwarePending ? `<button class="btn primary" type="button" data-action="optimize-play"
++        title="Apply recommended graphics, prepare shaders and play">Optimize &amp; Play</button>` : ''}
+       ${modes && !state.hardwarePending ? tunerPanel(state.hardware!.gpu!, state.config.activeProfile ?? '', current?.id) : ''}`,
+   }
+ }
+diff --git a/launcher/src/shell.ts b/launcher/src/shell.ts
+index d2380a9..a66901c 100644
+--- a/launcher/src/shell.ts
++++ b/launcher/src/shell.ts
+@@ -1,7 +1,8 @@
+-import { recordRun } from './tuner'
++import { evaluateConfigFit } from './budget'
++import { autoPlan, recordRun, markRun } from './tuner'
+ import { requiredSetupFailure, syncRunnerControls } from './runner-settings'
+ import { actionbar, requestPlayAfterFocus, updateActionbar, updateTopbarLiveChip } from './actionbar'
+-import { applyGraphicsPreset, graphicsPresets, matchesPreset } from './graphics-presets'
++import { applyGraphicsPreset, graphicsPresets, matchesPreset, rememberGraphics, applyPreset } from './graphics-presets'
+ import { handleFitAction } from './vram-fit'
+ import { setPlayWhenDone } from './preparation'
+ import { checkForUpdates, dismissUpdate, drawUpdateUi, guardRepeat, showPreviousVersions, showUpdate, updateLocksClose, updateMenu } from './updates'
+@@ -391,6 +392,7 @@ async function launchProcess(kind: ProcessKind, playAfter = false): Promise<void
+     // status resets the counters for the new child.
+     setNotice()
+     if (kind === 'shaders') setPlayWhenDone(playAfter)
++    if (kind === 'play') markRun(state.hardware?.gpu, state.config.activeProfile, graphicsPresets().find(matchesPreset)?.id)
+     await invoke<void>('start_process', { config: state.config, kind, changes: {} })
+   } catch (error) {
+     if (kind === 'shaders') setPlayWhenDone(false)
+@@ -456,6 +458,55 @@ function selectTab(destination: string, focus = false): void {
+   }
+ }
+ 
++let optimizing = false
++
++async function optimizePlay() {
++  const hw = state.hardware
++  if (optimizing || isBusyProcess() || state.hardwarePending || !hw?.gpu || state.config.linux) return
++  if (!state.settingsLoaded || !state.ready || !pathsReady('shaders', state.pathStates) || !pathsReady('play', state.pathStates)
++      || requiredSetupFailure() || state.runtimeBusy || state.setupBusy || state.modsBusy || state.updateInstalling
++      || state.editingProfile || state.boot?.platform?.importPath || !state.config.paths.dataDir) {
++    setNotice('Finish setup and check game, cache and data folders before optimizing.', true)
++    return
++  }
++  optimizing = true
++  try {
++    await flushPendingWrites()
++    const stack = dlssFgStackState()
++    const rtx = /RTX/i.test(hw.gpu)
++    const fg = rtx && ['ada', 'blackwell'].includes(hw.arch) && stack.checked && stack.missingIds.length === 0
++    const plan = autoPlan(hw.gpu, state.config.activeProfile, fg)
++    const presets = graphicsPresets()
++    const base = presets.find(p => p.id === plan.id)
++    const stable = presets.find(p => p.id === 'stable')
++    if (!base || !stable || hw !== state.hardware || isBusyProcess()) return
++    if (base.settings.upscaler === 'dlss' && (!stack.checked || !stack.dlssReady)) {
++      setNotice('Verify the DLSS runtime in System before using Optimize & Play.', true)
++      return
++    }
++    const launch = { ...base.launch, useMfgUnlocker: plan.fg, prepareMode: 'full' as const }
++    const settings = { ...base.settings, frame_rate: plan.cap, frame_generation: plan.fg ? '2x' : 'off' }
++    const fit = evaluateConfigFit(hw, { ...state.config, launch: { ...state.config.launch, ...launch } },
++      { ...state.values, ...settings })
++    const fallback = fit.verdict !== 'fits' || !fit.budget_gb
++    if (!rememberGraphics()) return
++    const originalProfile = state.config.activeProfile
++    const backup = 'kinetix.graphicsBackup.v2:' + JSON.stringify([state.config.paths.dataDir, state.config.activeProfile])
++    const previous = localStorage.getItem(backup)
++    applyPreset(fallback ? { launch: { ...stable.launch, prepareMode: 'full' }, settings: stable.settings }
++      : { launch, settings }, 'Optimize & Play')
++    localStorage.removeItem('kinetix.graphicsPreset')
++    await flushPendingWrites()
++    if (previous && originalProfile === 'Default' && state.config.activeProfile !== 'Default') {
++      localStorage.setItem('kinetix.graphicsBackup.v2:' + JSON.stringify([state.config.paths.dataDir, state.config.activeProfile]), previous)
++    }
++    if (state.saveError || isBusyProcess() || state.hardware !== hw) return
++    refreshSettingsViewPreservingFocus()
++    await launchProcess('shaders', true)
++  } catch (error) { setNotice(error, true) }
++  finally { optimizing = false }
++}
++
+ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<void> {
+   if (name === 'manage-profiles') {
+     selectTab('Settings')
+@@ -501,6 +552,9 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
+     case 'notice-open-graphics':
+       selectSettingsSection('graphics', selectTab)
+       break
++    case 'optimize-play':
++      await optimizePlay()
++      break
+     case 'prepare-play':
+       if (!state.ready || isBusyProcess()) return
+       await launchProcess('shaders', true)
+diff --git a/launcher/src/tuner.ts b/launcher/src/tuner.ts
+index 25d6292..a6bdea2 100644
+--- a/launcher/src/tuner.ts
++++ b/launcher/src/tuner.ts
+@@ -32,6 +32,29 @@ function read(key: string): Run[] {
+   return value.filter(valid)
+ }
+ 
++const markerKey = 'kinetix.latestLaunch.108'
++let capture: { gpu: string; profile: string; active: string; avg: number; low: number; hitches: number; worst: number } | undefined
++
++export function markRun(gpu: string | null | undefined, profile: string, active?: string) {
++  capture = undefined
++  try {
++    localStorage.setItem(markerKey, JSON.stringify({ gpu, profile, active, started: Date.now() }))
++  } catch { /* Manual entry remains available. */ }
++}
++
++export function loadRun(raw: number[] | null) {
++  capture = undefined
++  if (!raw || raw.length !== 5 || !raw.every(Number.isFinite)) return
++  const [end, avg, low, hitches, worst] = raw
++  try {
++    const marker = JSON.parse(localStorage.getItem(markerKey) ?? 'null')
++    if (!marker || !Number.isFinite(marker.started) || end < marker.started || end > Date.now()
++        || Date.now() - end > 86400000 || low <= 0 || avg < low || avg > 65
++        || !Number.isInteger(hitches) || hitches < 0 || worst <= 0) return
++    capture = { ...marker, avg, low, hitches, worst }
++  } catch { /* Ignore stale history. */ }
++}
++
+ export function tunerPanel(gpu: string, profile: string, active?: string) {
+   const key = JSON.stringify(['kinetix.tuner.106', gpu, profile])
+   let runs: Run[]
+@@ -40,14 +63,16 @@ export function tunerPanel(gpu: string, profile: string, active?: string) {
+   const pick = (id: Arm, title: string) =>
+     `<button class="btn sm" type="button" data-action="graphics-preset" data-profile="${id}">${title} · ${names[id]}</button>`
+   const live = arms.find(a => a === active)
++  const measured = capture && capture.gpu === gpu && capture.profile === profile && capture.active === active ? capture : undefined
+   return `<details class="tuner"><summary>Local AI tuner · ${runs.length} ${runs.length === 1 ? "run" : "runs"}</summary>
+     <p>Use the same route with warm shaders. Cycle F9 to Full at the start of your route. After the 30-second warmup and 120-second test, note the Run FPS and Run low, then reopen the launcher. Enter base FPS only. All tests use 1080p, a 60 FPS cap and no frame generation.</p>
+     ${rows.map(r => `<div>${names[r.id]} · ${r.n} ${r.n === 1 ? "run" : "runs"}${r.n ? ' · ' + r.avg.toFixed(1) + ' FPS · 1% low ' + r.low.toFixed(1) + ' · image ' + r.rating.toFixed(1) + '/5' : ''}</div>`).join('')}
+     <p>${pick(next.id, 'Try next')} ${best ? pick(best.id, 'Apply best so far') : 'Test all three to compare.'}</p>
+     ${best && best.low < 30 ? '<p>Best score still dips below 30 FPS. Try Stable 30 and check shader preparation.</p>' : ''}
++    ${measured ? `<p>Last run · ${measured.avg.toFixed(1)} FPS · 1% low ${measured.low.toFixed(1)} · ${measured.hitches} frames over 50 ms · worst ${measured.worst.toFixed(1)} ms</p>` : ''}
+     ${live ? `<div>Record ${names[live]} only if you just tested it.</div>
+-      <label>Average FPS <input type="number" step="any" data-tune="avg"></label>
+-      <label>1% low <input type="number" step="any" data-tune="low"></label>
++      <label>Average FPS <input type="number" step="any" data-tune="avg" value="${measured?.avg.toFixed(2) ?? ''}"></label>
++      <label>1% low <input type="number" step="any" data-tune="low" value="${measured?.low.toFixed(2) ?? ''}"></label>
+       <label>Image (1–5) <input type="number" min="1" max="5" data-tune="rating"></label>
+       <button type="button" class="btn sm" data-action="tune-save" data-profile="${live}">Save result</button>` : ''}
+     ${runs.length ? '<button type="button" class="btn sm" data-action="tune-undo">Undo last result</button>' : ''}
+@@ -65,4 +90,22 @@ export function recordRun(button: HTMLButtonElement, gpu: string, profile: strin
+     runs.push(run)
+   }
+   localStorage.setItem(key, JSON.stringify(runs))
++  if (capture && capture.gpu === gpu && capture.profile === profile && capture.active === active && button.dataset.action === 'tune-save') {
++    capture = undefined
++    localStorage.removeItem(markerKey)
++  }
++}
++
++// Keep the tested profile intact. A cap needs headroom in both recent samples.
++export function autoPlan(gpu: string, profile: string, allowFg: boolean) {
++  let history: Run[] = []
++  try { history = read(JSON.stringify(['kinetix.tuner.106', gpu, profile])) } catch { /* cold start */ }
++  const recent = arms.flatMap(id => history.filter(run => run.id === id).slice(-3))
++  const choices = learn(recent).rows.filter(row => row.n >= 2 && row.rating >= 4 &&
++    recent.filter(run => run.id === row.id).every(run => run.low >= 30 && run.avg >= 33))
++  const best = choices.sort((a, b) => b.score - a.score)[0]
++  if (!best) return { id: 'stable', cap: '30', fg: false }
++  const floor = Math.min(...recent.filter(run => run.id === best.id).map(run => run.low))
++  const cap = floor >= 50 && best.avg >= 53 ? '50' : floor >= 45 && best.avg >= 48 ? '45' : '30'
++  return { id: best.id, cap, fg: allowFg && cap !== '50' }
+ }
+diff --git a/launcher/src/updates.ts b/launcher/src/updates.ts
+index 5158086..d507fb2 100644
+--- a/launcher/src/updates.ts
++++ b/launcher/src/updates.ts
+@@ -33,7 +33,7 @@ function releaseSummary(info: UpdateInfo): string {
+ 
+ function updateMenu(): string {
+   if (state.boot.platform?.archive === 'Kinetix-Windows-x64.zip') {
+-    return `<div class="kinetix-version">Kinetix · v1.07</div>`
++    return `<div class="kinetix-version">Kinetix · v1.08</div>`
+   }
+   return `<button type="button" class="rail-update-btn" id="rail-update-btn" popovertarget="update-menu"
+       aria-label="${tx('Kinetix version')}"></button>
