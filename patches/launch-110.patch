@@ -1,0 +1,206 @@
+diff --git a/.github/workflows/kinetix.yml b/.github/workflows/kinetix.yml
+index cee19a5..312fe4e 100644
+--- a/.github/workflows/kinetix.yml
++++ b/.github/workflows/kinetix.yml
+@@ -35,7 +35,7 @@ jobs:
+           $zips = @(Get-ChildItem dist -Recurse -Filter Kinetix-Windows-x64.zip)
+           if ($zips.Count -ne 1) { throw 'Expected one verified Kinetix package' }
+           New-Item -ItemType Directory -Path packages | Out-Null
+-          foreach ($item in 'Kinetix-v1.09-Setup.exe','Kinetix-Windows-x64.zip','SHA256SUMS.txt') {
++          foreach ($item in 'Kinetix-v1.10-Setup.exe','Kinetix-Windows-x64.zip','SHA256SUMS.txt') {
+             Copy-Item -LiteralPath (Join-Path $zips[0].DirectoryName $item) -Destination packages -ErrorAction Stop
+           }
+           Expand-Archive -LiteralPath $zips[0].FullName -DestinationPath player
+@@ -46,7 +46,7 @@ jobs:
+           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+       - uses: actions/upload-artifact@v4
+         with:
+-          name: Kinetix-v1.09-install
++          name: Kinetix-v1.10-install
+           path: packages/
+           if-no-files-found: error
+       - uses: actions/upload-artifact@v4
+diff --git a/START-HERE.txt b/START-HERE.txt
+index 7c4f008..34a3324 100644
+--- a/START-HERE.txt
++++ b/START-HERE.txt
+@@ -1,13 +1,13 @@
+-KINETIX  /  Windows x64  /  v1.09 (VODKA 0.7.7)
++KINETIX  /  Windows x64  /  v1.10 (VODKA 0.7.7)
+ 
+ WINDOWS INSTALLATION
+-Use Kinetix-v1.09-Setup.exe from a completed Windows build. It installs
++Use Kinetix-v1.10-Setup.exe from a completed Windows build. It installs
+ under your Windows account. Launch Kinetix from the Start menu and go to
+ step 3. To use the portable ZIP instead, start with step 1.
+ 
+ FIRST RUN
+ 1. Plug in your laptop. Extract the ENTIRE player ZIP to a new writable folder
+-   on a local SSD, for example C:\Games\Kinetix-v1.09. Keep your old folder.
++   on a local SSD, for example C:\Games\Kinetix-v1.10. Keep your old folder.
+    Keep KinetixCore.exe, the DLLs and shader-replace beside Kinetix.exe.
+ 2. Double-click Kinetix.exe. No compiler is required. Windows x64, WebView2,
+    compatible D3D12 hardware and drivers are required. The game and proprietary
+diff --git a/launcher/src/main.ts b/launcher/src/main.ts
+index d00c48d..cb3b422 100644
+--- a/launcher/src/main.ts
++++ b/launcher/src/main.ts
+@@ -594,6 +594,13 @@ async function main(): Promise<void> {
+   // Keep the Play checklist visible while recommendations load in the background.
+   void refreshSetup()
+ 
++  // Read the previous session once. GPU re-detection must not replay it.
++  if (!state.config.linux) {
++    void invoke<number[] | null>('latest_kinetix_run').then(raw => {
++      loadRun(raw)
++      if (state.tab === 'Play' && !state.hardwarePending) updateQuickGraphics()
++    }).catch(() => loadRun(null))
++  }
+   void detectHardware().catch(error => setNotice(error, true))
+ }
+ 
+@@ -617,7 +624,6 @@ async function switchGpu(id: string): Promise<void> {
+ async function detectHardware(): Promise<void> {
+   try {
+     state.hardware = await invoke<Hardware>('hardware_info')
+-    if (!state.config.linux) loadRun(await invoke<number[] | null>('latest_kinetix_run').catch(() => null))
+   } finally {
+     state.hardwarePending = false
+     if (state.tab === 'Play') {
+diff --git a/launcher/src/shell.ts b/launcher/src/shell.ts
+index a66901c..f0795b8 100644
+--- a/launcher/src/shell.ts
++++ b/launcher/src/shell.ts
+@@ -392,7 +392,14 @@ async function launchProcess(kind: ProcessKind, playAfter = false): Promise<void
+     // status resets the counters for the new child.
+     setNotice()
+     if (kind === 'shaders') setPlayWhenDone(playAfter)
+-    if (kind === 'play') markRun(state.hardware?.gpu, state.config.activeProfile, graphicsPresets().find(matchesPreset)?.id)
++    if (kind === 'play' && !state.config.linux && state.hardware?.gpu) {
++      // Recording the benchmark context is optional. A graphics lookup must never block Play.
++      try {
++        markRun(state.hardware.gpu, state.config.activeProfile, graphicsPresets().find(matchesPreset)?.id)
++      } catch (error) {
++        console.warn('Benchmark context unavailable', error)
++      }
++    }
+     await invoke<void>('start_process', { config: state.config, kind, changes: {} })
+   } catch (error) {
+     if (kind === 'shaders') setPlayWhenDone(false)
+diff --git a/launcher/src/updates.ts b/launcher/src/updates.ts
+index 78860d9..1b56095 100644
+--- a/launcher/src/updates.ts
++++ b/launcher/src/updates.ts
+@@ -33,7 +33,7 @@ function releaseSummary(info: UpdateInfo): string {
+ 
+ function updateMenu(): string {
+   if (state.boot.platform?.archive === 'Kinetix-Windows-x64.zip') {
+-    return `<div class="kinetix-version">Kinetix · v1.09</div>`
++    return `<div class="kinetix-version">Kinetix · v1.10</div>`
+   }
+   return `<button type="button" class="rail-update-btn" id="rail-update-btn" popovertarget="update-menu"
+       aria-label="${tx('Kinetix version')}"></button>
+diff --git a/launcher/tests/cache-path.test.mjs b/launcher/tests/cache-path.test.mjs
+index 3af7856..b07d49f 100644
+--- a/launcher/tests/cache-path.test.mjs
++++ b/launcher/tests/cache-path.test.mjs
+@@ -36,6 +36,7 @@ function fixture() {
+     drawSettingsTabContent() { button.isConnected = false },
+     updateChrome() {}, setNotice(message) { state.notice = message },
+     started: [], starting: false, runtimeBusy: false, modsBusy: false, telemetry: {},
++    graphicsPresets: () => [], matchesPreset: () => false, markRun() {},
+     setPlayWhenDone() {}, resetLiveMetrics() {}, isBusyProcess: () => state.starting, flushPendingWrites: () => state.configQueue,
+     cacheWrite: undefined, structuredClone, configQueue: Promise.resolve(), savingCount: 0,
+     updateSyncPill() {}, flashSaved() {}, reportSaveFailure(error) { state.notice = error },
+@@ -336,3 +337,14 @@ test('RTX laptop guard checks available RAM immediately before Play', async () =
+     assert.equal(s.starting, false)
+   }
+ })
++
++test('an unavailable tuner cannot block Play', async () => {
++  const s = fixture()
++  s.hardware = { gpu: 'NVIDIA GeForce RTX 5070 Ti Laptop GPU' }
++  s.invoke = ((invoke) => (cmd, args) => cmd === 'available_ram_bytes' ? Promise.resolve(12 * 2 ** 30) : invoke(cmd, args))(s.invoke)
++  let attempts = 0
++  s.markRun = () => { attempts++; throw Error('local history unavailable') }
++  await s.launchProcess('play')
++  assert.equal(attempts, 1)
++  assert.equal(s.started.length, 1)
++})
+diff --git a/launcher/tests/quick-play.test.mjs b/launcher/tests/quick-play.test.mjs
+index e737772..612573e 100644
+--- a/launcher/tests/quick-play.test.mjs
++++ b/launcher/tests/quick-play.test.mjs
+@@ -16,6 +16,7 @@ async function open(startupStatus, duringLoad = []) {
+   const state = {
+     async listen(name, handler) { listeners.set(name, handler) },
+     async invoke(name) {
++      if (name === 'latest_kinetix_run') return null
+       assert.equal(name, 'bootstrap')
+       assert.ok(listeners.has('process-status'))
+       return { config: { paths: {} }, definitions: [], configPath: 'private-config-path', startupStatus }
+@@ -27,7 +28,7 @@ async function open(startupStatus, duringLoad = []) {
+     mountShell() {}, wireEvents() {}, applyThemeToDocument() {}, applyUiScale() {},
+     refreshAvailableRam() {}, renderPane() { mounted = true }, syncWindowMaxState() {}, drawUpdateUi() {},
+     refreshReady() {}, refreshSettings() {}, refreshBindings() {}, refreshSetup() {},
+-    async detectHardware() {}, resetLiveMetrics() {},
++    loadRun(raw) { assert.equal(raw, null) }, updateQuickGraphics() {}, async detectHardware() {}, resetLiveMetrics() {},
+     setNotice(text, error, actions) { notices.push({ text, error, actions }) },
+     updateChrome() {
+       assert.ok(mounted && listeners.has('update-progress'))
+diff --git a/launcher/tests/tuner.test.mjs b/launcher/tests/tuner.test.mjs
+index 6c9b4e1..875f9cd 100644
+--- a/launcher/tests/tuner.test.mjs
++++ b/launcher/tests/tuner.test.mjs
+@@ -34,3 +34,29 @@ test('records only matching trials, isolates GPU and profile and supports undo',
+   recordRun({dataset:{action:'tune-undo'}},'RTX','a')
+   assert.match(tunerPanel('RTX','a'), /0 runs/)
+ })
++
++test('automatic results are imported once, reject hitches, and keep separate GPU histories', async () => {
++  const { markRun, loadRun, autoPlan } = await import('../src/tuner.ts')
++  const store = new Map()
++  globalThis.localStorage = {getItem:k => store.get(k), setItem:(k,v) => store.set(k,v), removeItem:k => store.delete(k)}
++  const original = Date.now
++  let now = 100000
++  Date.now = () => now
++  try {
++    const report = (hitches,worst) => {
++      markRun('RTX','main','testQ')
++      now += 155000
++      const data = [now,49,46,hitches,worst]
++      loadRun(data)
++      loadRun(data)
++    }
++    report(0,30)
++    assert.equal(autoPlan('RTX','main',true).id,'stable')
++    report(1,65)
++    assert.deepEqual(autoPlan('RTX','main',true), {id:'testQ',cap:'45',fg:true})
++    assert.equal(autoPlan('RTX','main',false).fg,false)
++    assert.equal(autoPlan('AMD','main',true).id,'stable')
++    report(6,130)
++    assert.equal(autoPlan('RTX','main',true).id,'stable')
++  } finally { Date.now = original }
++})
+diff --git a/scripts/build-release.ps1 b/scripts/build-release.ps1
+index 1cc0891..540eef6 100644
+--- a/scripts/build-release.ps1
++++ b/scripts/build-release.ps1
+@@ -380,7 +380,7 @@ foreach ($source in $sources) {
+ 
+ $package = 'Kinetix-Windows-x64'
+ $zipName = "$package.zip"
+-$setupName = 'Kinetix-v1.09-Setup.exe'
++$setupName = 'Kinetix-v1.10-Setup.exe'
+ $linuxName = 'vodka-linux-x86_64.tar.gz'
+ $dist = Join-Path $repo 'dist'
+ $dist = Join-Path $dist $buildId
+@@ -513,7 +513,7 @@ try {
+         }
+         Set-Content -LiteralPath $uninstallFiles -Value $deletes -Encoding ascii
+         Invoke-Build $repo @{} {
+-            & $makensis /V2 "/DVERSION=1.09" "/DPAYLOAD=$payload" "/DICON=$icon" "/DOUTFILE=$setup" "/DUNINSTALL_FILES=$uninstallFiles" $nsi
++            & $makensis /V2 "/DVERSION=1.10" "/DPAYLOAD=$payload" "/DICON=$icon" "/DOUTFILE=$setup" "/DUNINSTALL_FILES=$uninstallFiles" $nsi
+         }
+         if (-not (Test-Path -LiteralPath $setup -PathType Leaf) -or (Get-Item -LiteralPath $setup).Length -lt 1MB) {
+             throw "NSIS installer '$setup' is missing or unexpectedly small."
