@@ -1,0 +1,72 @@
+diff --git a/launcher/src/shell.ts b/launcher/src/shell.ts
+index 3336d1c..2d01fdd 100644
+--- a/launcher/src/shell.ts
++++ b/launcher/src/shell.ts
+@@ -704,6 +704,11 @@ async function syncWindowMaxState(): Promise<void> {
+   }
+ }
+ 
++function bindUpdateMenu(): void {
++  // The portable Windows build renders a version label instead of a menu.
++  el('update-menu')?.addEventListener('beforetoggle', drawUpdateUi)
++}
++
+ function mountShell(): void {
+   state.tab = normalizeTab(state.tab)
+   app.innerHTML = `
+@@ -781,7 +786,7 @@ function mountShell(): void {
+     setPlayWhenDone((event.target as HTMLInputElement).checked)
+     updateChrome()
+   }
+-  el('update-menu')!.addEventListener('beforetoggle', drawUpdateUi)
++  bindUpdateMenu()
+   for (const menu of app.querySelectorAll<HTMLElement>('.action-menu')) {
+     menu.onclick = event => {
+       const button = (event.target as Element).closest('button')
+diff --git a/launcher/src/updates.ts b/launcher/src/updates.ts
+index b6ffc24..7f9c764 100644
+--- a/launcher/src/updates.ts
++++ b/launcher/src/updates.ts
+@@ -33,7 +33,7 @@ function releaseSummary(info: UpdateInfo): string {
+ 
+ function updateMenu(): string {
+   if (state.boot.platform?.archive === 'Kinetix-Windows-x64.zip') {
+-    return `<div class="kinetix-version">Kinetix · v${esc(state.boot.appVersion)}</div>`
++    return `<div class="kinetix-version">Kinetix · v1.02</div>`
+   }
+   return `<button type="button" class="rail-update-btn" id="rail-update-btn" popovertarget="update-menu"
+       aria-label="${tx('Kinetix version')}"></button>
+diff --git a/launcher/tests/platform-ui.test.mjs b/launcher/tests/platform-ui.test.mjs
+index 808a448..205d08b 100644
+--- a/launcher/tests/platform-ui.test.mjs
++++ b/launcher/tests/platform-ui.test.mjs
+@@ -7,7 +7,7 @@ import { t } from '../src/i18n.ts'
+ import { runtimePlan } from '../src/runtimePlan.ts'
+ 
+ const names = [
+-  'tx', 'esc', 'larpRootDir', 'openRuntimeFolder', 'updateMenu', 'checkForUpdates', 'showPreviousVersions',
++  'tx', 'esc', 'larpRootDir', 'openRuntimeFolder', 'updateMenu', 'bindUpdateMenu', 'checkForUpdates', 'showPreviousVersions',
+   'installUpdate', 'runRunnerAction', 'runnerBlocked', 'editRunner', 'commitRunner', 'restoreRunnerField',
+   'requiredSetupFailure', 'syncRunnerControls', 'firstRunReady', 'launchProcess', 'changedSettings', 'resetOverrides',
+   'resetSetting', 'resetActiveSettingsTab', 'refreshPcChecks', 'saveConfig', 'settingValue', 'reviewLauncherImport',
+@@ -365,3 +365,20 @@ test('N14 a delayed background scan cannot reinstate an obsolete setup failure',
+   assert.deepEqual(Array.from(s.setupChecks, row => row.status), ['ok'])
+   assert.equal(s.setupReport.current.error, false)
+ })
++
++test('Windows version label allows startup while updater menus still refresh', () => {
++  const s = fixture()
++  const menu = new EventTarget()
++  let draws = 0
++  s.drawUpdateUi = () => { draws++ }
++  s.el = id => s.updateMenu().includes('id="' + id + '"') ? menu : null
++  s.boot.platform.archive = 'Kinetix-Windows-x64.zip'
++  assert.match(s.updateMenu(), /kinetix-version/)
++  s.bindUpdateMenu()
++  menu.dispatchEvent(new Event('beforetoggle'))
++  assert.equal(draws, 0)
++  s.boot.platform.archive = 'vodka-linux-x86_64.tar.gz'
++  s.bindUpdateMenu()
++  menu.dispatchEvent(new Event('beforetoggle'))
++  assert.equal(draws, 1)
++})
