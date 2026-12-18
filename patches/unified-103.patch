@@ -1,0 +1,319 @@
+diff --git a/START-HERE.txt b/START-HERE.txt
+index d662db1..1b5b6f3 100644
+--- a/START-HERE.txt
++++ b/START-HERE.txt
+@@ -1,8 +1,8 @@
+-KINETIX HQ  /  Windows x64  /  v1.03 (VODKA 0.7.7)
++KINETIX  /  Windows x64  /  v1.03 (VODKA 0.7.7)
+ 
+ FIRST RUN
+ 1. Plug in your laptop. Extract the ENTIRE player ZIP to a new writable folder
+-   on a local SSD, for example C:\Games\Kinetix-HQ. Keep your old folder.
++   on a local SSD, for example C:\Games\Kinetix-v1.03. Keep your old folder.
+    Keep KinetixCore.exe, the DLLs and shader-replace beside Kinetix.exe.
+ 2. Double-click Kinetix.exe. No compiler is required. Windows x64, WebView2,
+    compatible D3D12 hardware and drivers are required. The game and proprietary
+@@ -17,8 +17,9 @@ FIRST RUN
+ 5. On Play, check available system RAM. Aim for 8 GiB or more before launch.
+    Close heavy apps if below that. Leave the Windows page file system-managed.
+    The VRAM bar is an estimate. Leave some headroom for Windows and displays.
+-6. Select Kinetix 50 · Base to check real rendering speed first. For everyday
+-   play on 16 GB, try Kinetix 45 · 2× FG. Both use Series S, 1080p, Quality
++6. On Play, choose Balanced for lower GPU load or Quality for more detail.
++   Your mode applies to all five presets. Select Kinetix 50 · Base to check real rendering speed first. For everyday
++   play on 16 GB, try Kinetix 45 · 2× FG. Both use Series S, 1080p, your selected
+    upscaling, full textures, High GI, 85% draw and 70% crowds and traffic.
+    Use Restore graphics to undo a preset before trying another.
+ 7. In Settings > Advanced, choose Full shader preparation. From the arrow
+@@ -41,11 +42,12 @@ TUNING
+ - Stable at 45? Select Kinetix 45 and 2x DLSS FG for up to about 90 displayed
+   FPS at that base. Try 3x if supported. Generated frames do not speed up
+   game logic or fix stalls. Try XeSS if available for distracting shimmer.
+-- Max Visuals uses Series X, 100% draw and densities and a 45 FPS target.
++- Max Visuals uses Series X, 100% draw and densities and a 30 FPS target in Balanced
++  or 45 FPS in Quality.
+   This needs more memory. Return to Series S first if it stutters.
+ - If the GPU is saturated, try Balanced upscaling. In busy CPU-heavy scenes,
+   reduce crowds and traffic. High GI is experimental. Lower it if needed.
+-- For steadier timing try Best Quality at 30 with 2x FG or Pure 30 without FG.
++- For steadier timing try Kinetix 30 with 2x FG or Pure 30 without FG.
+   Avoid clearing shaders routinely. After a cache reset, prepare again.
+ - For launch problems, check System, game folder, runtimes and shader files.
+   Never delete saves to troubleshoot. No FPS or memory limit is guaranteed.
+diff --git a/launcher/src/graphics-presets.ts b/launcher/src/graphics-presets.ts
+index c9bb5dc..b002d13 100644
+--- a/launcher/src/graphics-presets.ts
++++ b/launcher/src/graphics-presets.ts
+@@ -37,21 +37,22 @@ function upscalingPreset(nvidia: boolean, mode: string): GraphicsPreset {
+ }
+ 
+ function laptopPresets() {
++  const balanced = settingValue('upscaler_mode') === 'balanced'
+   const rtx = isNvidiaGpu() && /RTX/i.test(state.hardware?.gpu ?? '')
+   const provider = rtx ? 'dlss' : 'fsr'
+   return [
+     { id: 'fast', label: 'Kinetix 50 · Base' },
+     { id: 'smooth', label: 'Kinetix 45 · 2× FG' },
+-    { id: 'hq', label: 'Best Quality + Locked 30 Base + Low RAM' },
++    { id: 'hq', label: 'Kinetix 30 · 2× FG' },
+     { id: 'pure', label: 'Pure 30 Base (No FG)' },
+     { id: 'max', label: 'Max Visuals (Series X)' },
+   ].map(({ id, label }) => {
+     const max = id === 'max'
+-    const cap = id === 'fast' ? '50' : (id === 'smooth' || max) ? '45' : '30'
++    const cap = id === 'fast' ? '50' : (id === 'smooth' || (max && !balanced)) ? '45' : '30'
+     const generation = id === 'fast' || id === 'pure' ? 'off' : '2x'
+     const density = max ? '100%' : '70%'
+     const settings: Values = {
+-      upscaler: provider, upscaler_mode: 'quality', upscaler_sharpener: 'rcas', upscaler_sharpening: '0.3',
++      upscaler: provider, upscaler_mode: balanced ? 'balanced' : 'quality', upscaler_sharpener: 'rcas', upscaler_sharpening: '0.3',
+       frame_rate: cap, frame_generation: generation,
+       frame_generator: provider, reflex: rtx ? 'boost' : 'off', texture_detail: 'full',
+       global_illumination_quality: 'high', ray_reconstruction: 'off', neural_rendering: 'off',
+@@ -63,7 +64,7 @@ function laptopPresets() {
+       rt: 'off', asyncCompute: true, allowTearing: false, lazyPipelines: false, useMfgUnlocker: rtx,
+     }
+     const description = [max ? 'Series X' : 'Series S', '1080p', provider.toUpperCase(),
+-      'Quality', 'High GI (experimental)',
++      balanced ? 'Balanced' : 'Quality', 'High GI (experimental)',
+       generation === 'off' ? cap + ' FPS target' : cap + ' → ' + Number(cap) * 2 + ' FPS target'].join(' · ')
+     return { id, label, description, launch, settings }
+   })
+@@ -170,6 +171,19 @@ function restoreGraphics(): void {
+ 
+ function applyGraphicsPreset(id: string): void {
+   if (id === 'restore' && !state.hardwarePending) return restoreGraphics()
++  if (id === 'mode-balanced' || id === 'mode-quality') {
++    if (state.hardwarePending || !rememberGraphics()) return
++    const balanced = id === 'mode-balanced'
++    const settings: Values = { upscaler_mode: balanced ? 'balanced' : 'quality' }
++    if (graphicsPresets().some(p => p.id === 'max' && matchesPreset(p))) {
++      settings.frame_rate = balanced ? '30' : '45'
++    }
++    applyPreset({ launch: {}, settings }, balanced ? 'Balanced' : 'Quality')
++    snapshot = graphicsSnapshot()
++    try { localStorage.setItem(snapshotKey, snapshot) } catch { /* session only */ }
++    views.refreshSettingsViewPreservingFocus()
++    return
++  }
+   const preset = graphicsPresets().find(item => item.id === id)
+   if (!preset || state.hardwarePending || !rememberGraphics()) return
+   applyPreset(preset, presetOverrides().length ? preset.description : t(preset.label))
+diff --git a/launcher/src/locales/ar.ts b/launcher/src/locales/ar.ts
+index d9d8cbc..d234c97 100644
+--- a/launcher/src/locales/ar.ts
++++ b/launcher/src/locales/ar.ts
+@@ -1,6 +1,7 @@
+ export default {
+   "Kinetix 50 · Base": "Kinetix 50 · أساسي",
+   "Kinetix 45 · 2× FG": "Kinetix 45 · 2× FG",
++  "Kinetix 30 · 2× FG": "Kinetix 30 · 2× FG",
+   "Best Quality + Locked 30 Base + Low RAM": "أفضل جودة + 30 إطارًا ثابتًا + استهلاك ذاكرة منخفض",
+   "Pure 30 Base (No FG)": "30 إطارًا دون توليد",
+   "Max Visuals (Series X)": "أقصى جودة مرئية (Series X)",
+diff --git a/launcher/src/locales/de.ts b/launcher/src/locales/de.ts
+index 59ce588..d7459ae 100644
+--- a/launcher/src/locales/de.ts
++++ b/launcher/src/locales/de.ts
+@@ -1,6 +1,7 @@
+ export default {
+   "Kinetix 50 · Base": "Kinetix 50 · Basis",
+   "Kinetix 45 · 2× FG": "Kinetix 45 · 2× FG",
++  "Kinetix 30 · 2× FG": "Kinetix 30 · 2× FG",
+   "Best Quality + Locked 30 Base + Low RAM": "Beste Qualität + feste 30 FPS + wenig RAM",
+   "Pure 30 Base (No FG)": "Reine 30 FPS (ohne FG)",
+   "Max Visuals (Series X)": "Maximale Grafik (Series X)",
+diff --git a/launcher/src/locales/es.ts b/launcher/src/locales/es.ts
+index 5952741..d3bdfab 100644
+--- a/launcher/src/locales/es.ts
++++ b/launcher/src/locales/es.ts
+@@ -1,6 +1,7 @@
+ export default {
+   "Kinetix 50 · Base": "Kinetix 50 · Base",
+   "Kinetix 45 · 2× FG": "Kinetix 45 · 2× FG",
++  "Kinetix 30 · 2× FG": "Kinetix 30 · 2× FG",
+   "Best Quality + Locked 30 Base + Low RAM": "Calidad máxima + 30 FPS fijos + poca RAM",
+   "Pure 30 Base (No FG)": "30 FPS base (sin FG)",
+   "Max Visuals (Series X)": "Gráficos máximos (Series X)",
+diff --git a/launcher/src/locales/fr.ts b/launcher/src/locales/fr.ts
+index 6fad360..e2bbd2e 100644
+--- a/launcher/src/locales/fr.ts
++++ b/launcher/src/locales/fr.ts
+@@ -3,6 +3,7 @@
+ export default {
+   "Kinetix 50 · Base": "Kinetix 50 · Base",
+   "Kinetix 45 · 2× FG": "Kinetix 45 · 2× FG",
++  "Kinetix 30 · 2× FG": "Kinetix 30 · 2× FG",
+   "Best Quality + Locked 30 Base + Low RAM": "Qualité maximale + 30 IPS fixes + RAM réduite",
+   "Pure 30 Base (No FG)": "30 IPS de base (sans FG)",
+   "Max Visuals (Series X)": "Graphismes au maximum (Series X)",
+diff --git a/launcher/src/locales/it.ts b/launcher/src/locales/it.ts
+index ecd5478..f2ff130 100644
+--- a/launcher/src/locales/it.ts
++++ b/launcher/src/locales/it.ts
+@@ -1,6 +1,7 @@
+ export default {
+   "Kinetix 50 · Base": "Kinetix 50 · Base",
+   "Kinetix 45 · 2× FG": "Kinetix 45 · 2× FG",
++  "Kinetix 30 · 2× FG": "Kinetix 30 · 2× FG",
+   "Best Quality + Locked 30 Base + Low RAM": "Qualità massima + 30 FPS fissi + RAM ridotta",
+   "Pure 30 Base (No FG)": "30 FPS base (senza FG)",
+   "Max Visuals (Series X)": "Grafica massima (Series X)",
+diff --git a/launcher/src/locales/ja.ts b/launcher/src/locales/ja.ts
+index b723cdd..a68418b 100644
+--- a/launcher/src/locales/ja.ts
++++ b/launcher/src/locales/ja.ts
+@@ -3,6 +3,7 @@
+ export default {
+   "Kinetix 50 · Base": "Kinetix 50 · 基本",
+   "Kinetix 45 · 2× FG": "Kinetix 45 · 2× FG",
++  "Kinetix 30 · 2× FG": "Kinetix 30 · 2× FG",
+   "Best Quality + Locked 30 Base + Low RAM": "最高画質 + 30 FPS固定 + 省メモリ",
+   "Pure 30 Base (No FG)": "30 FPS固定（FGなし）",
+   "Max Visuals (Series X)": "最高画質 (Series X)",
+diff --git a/launcher/src/locales/ko.ts b/launcher/src/locales/ko.ts
+index 6ffd50d..81d22da 100644
+--- a/launcher/src/locales/ko.ts
++++ b/launcher/src/locales/ko.ts
+@@ -3,6 +3,7 @@
+ export default {
+   "Kinetix 50 · Base": "Kinetix 50 · 기본",
+   "Kinetix 45 · 2× FG": "Kinetix 45 · 2× FG",
++  "Kinetix 30 · 2× FG": "Kinetix 30 · 2× FG",
+   "Best Quality + Locked 30 Base + Low RAM": "최고 화질 + 30 FPS 고정 + 낮은 메모리 사용량",
+   "Pure 30 Base (No FG)": "기본 30 FPS (FG 끔)",
+   "Max Visuals (Series X)": "최고 화질 (Series X)",
+diff --git a/launcher/src/locales/pl.ts b/launcher/src/locales/pl.ts
+index 5589d6a..1a3d828 100644
+--- a/launcher/src/locales/pl.ts
++++ b/launcher/src/locales/pl.ts
+@@ -1,6 +1,7 @@
+ export default {
+   "Kinetix 50 · Base": "Kinetix 50 · Baza",
+   "Kinetix 45 · 2× FG": "Kinetix 45 · 2× FG",
++  "Kinetix 30 · 2× FG": "Kinetix 30 · 2× FG",
+   "Best Quality + Locked 30 Base + Low RAM": "Najlepsza jakość + stałe 30 FPS + mniej RAM",
+   "Pure 30 Base (No FG)": "Bazowe 30 FPS (bez FG)",
+   "Max Visuals (Series X)": "Maksymalna grafika (Series X)",
+diff --git a/launcher/src/locales/pt-BR.ts b/launcher/src/locales/pt-BR.ts
+index ade0c75..589843d 100644
+--- a/launcher/src/locales/pt-BR.ts
++++ b/launcher/src/locales/pt-BR.ts
+@@ -1,6 +1,7 @@
+ export default {
+   "Kinetix 50 · Base": "Kinetix 50 · Base",
+   "Kinetix 45 · 2× FG": "Kinetix 45 · 2× FG",
++  "Kinetix 30 · 2× FG": "Kinetix 30 · 2× FG",
+   "Best Quality + Locked 30 Base + Low RAM": "Qualidade máxima + 30 FPS fixos + pouca RAM",
+   "Pure 30 Base (No FG)": "30 FPS base (sem FG)",
+   "Max Visuals (Series X)": "Gráficos máximos (Series X)",
+diff --git a/launcher/src/locales/ru.ts b/launcher/src/locales/ru.ts
+index 286eee6..b92818a 100644
+--- a/launcher/src/locales/ru.ts
++++ b/launcher/src/locales/ru.ts
+@@ -2,6 +2,7 @@
+ export default {
+   "Kinetix 50 · Base": "Kinetix 50 · Базовый",
+   "Kinetix 45 · 2× FG": "Kinetix 45 · 2× FG",
++  "Kinetix 30 · 2× FG": "Kinetix 30 · 2× FG",
+   "Best Quality + Locked 30 Base + Low RAM": "Лучшее качество + 30 кадров + экономия ОЗУ",
+   "Pure 30 Base (No FG)": "Базовые 30 кадров (без FG)",
+   "Max Visuals (Series X)": "Максимальная графика (Series X)",
+diff --git a/launcher/src/locales/tr.ts b/launcher/src/locales/tr.ts
+index da41d72..7db9f85 100644
+--- a/launcher/src/locales/tr.ts
++++ b/launcher/src/locales/tr.ts
+@@ -1,6 +1,7 @@
+ export default {
+   "Kinetix 50 · Base": "Kinetix 50 · Temel",
+   "Kinetix 45 · 2× FG": "Kinetix 45 · 2× FG",
++  "Kinetix 30 · 2× FG": "Kinetix 30 · 2× FG",
+   "Best Quality + Locked 30 Base + Low RAM": "En iyi kalite + sabit 30 FPS + düşük RAM",
+   "Pure 30 Base (No FG)": "Sabit 30 FPS (FG kapalı)",
+   "Max Visuals (Series X)": "En yüksek grafikler (Series X)",
+diff --git a/launcher/src/locales/zh-CN.ts b/launcher/src/locales/zh-CN.ts
+index ef3986f..5909ab8 100644
+--- a/launcher/src/locales/zh-CN.ts
++++ b/launcher/src/locales/zh-CN.ts
+@@ -2,6 +2,7 @@
+ export default {
+   "Kinetix 50 · Base": "Kinetix 50 · 基础",
+   "Kinetix 45 · 2× FG": "Kinetix 45 · 2× FG",
++  "Kinetix 30 · 2× FG": "Kinetix 30 · 2× FG",
+   "Best Quality + Locked 30 Base + Low RAM": "最佳画质 + 锁定 30 帧 + 低内存",
+   "Pure 30 Base (No FG)": "基础 30 帧（无 FG）",
+   "Max Visuals (Series X)": "最高画质 (Series X)",
+diff --git a/launcher/src/locales/zh-TW.ts b/launcher/src/locales/zh-TW.ts
+index df116f8..06a30e1 100644
+--- a/launcher/src/locales/zh-TW.ts
++++ b/launcher/src/locales/zh-TW.ts
+@@ -3,6 +3,7 @@
+ export default {
+   "Kinetix 50 · Base": "Kinetix 50 · 基礎",
+   "Kinetix 45 · 2× FG": "Kinetix 45 · 2× FG",
++  "Kinetix 30 · 2× FG": "Kinetix 30 · 2× FG",
+   "Best Quality + Locked 30 Base + Low RAM": "最佳畫質 + 鎖定 30 幀 + 低記憶體用量",
+   "Pure 30 Base (No FG)": "基礎 30 幀（無 FG）",
+   "Max Visuals (Series X)": "最高畫質 (Series X)",
+diff --git a/launcher/src/pages/play.ts b/launcher/src/pages/play.ts
+index b8a9f60..eda3c19 100644
+--- a/launcher/src/pages/play.ts
++++ b/launcher/src/pages/play.ts
+@@ -182,15 +182,21 @@ function updateFactsBar(): void {
+   }
+ }
+ 
+-function renderPresetRow(): { hint: string; control: string } {
++function renderPresetRow(): { hint: string; control: string; modes: string } {
+   const presets = graphicsPresets()
+   const current = presets.find(matchesPreset)
+   const entry = current ?? presets[0]
++  const mode = settingValue('upscaler_mode')
++  const modes = !state.config.linux && state.hardware?.gpu ? ['balanced', 'quality'].map(value =>
++    `<button type="button" class="btn sm${mode === value ? ' primary' : ''}" data-action="graphics-preset"
++       data-profile="mode-${value}" aria-pressed="${mode === value}"${state.hardwarePending ? ' disabled' : ''}>${value === 'balanced' ? 'Balanced' : 'Quality'}</button>`
++  ).join('') : ''
+   const buttons = presets.map(item => `
+     <button type="button" class="seg-btn" role="radio" id="graphics-${item.id}" data-action="graphics-preset"
+       data-profile="${item.id}" title="${esc(item.description)}" aria-checked="${item === current}"
+       tabindex="${item === entry ? 0 : -1}"${state.hardwarePending ? ' disabled' : ''}>${tx(item.label)}</button>`).join('')
+   return {
++    modes,
+     hint: state.hardwarePending ? t('Detecting…') : current?.description ?? t('Custom mix'),
+     control: `<div class="segmented" style="flex-wrap:wrap;max-width:100%;height:auto" role="radiogroup" aria-label="${tx('Preset')}">${buttons}</div>
+       <button type="button" class="link-btn" data-action="graphics-preset" data-profile="restore"${state.hardwarePending ? ' disabled' : ''}>Restore graphics</button>`,
+@@ -239,6 +245,7 @@ function renderQuickGraphicsInner(): string {
+       ${note}
+     </div>`
+   return `${renderFitBar(currentFit())}${renderFitHint()}<div class="quick-grid">
++    ${preset.modes ? row('Graphics mode', 'Balanced reduces GPU load. Quality keeps more detail. Select a preset to apply this mode.', preset.modes) : ''}
+     ${row(t('Preset'), preset.hint, preset.control, overrides)}
+     ${row(t('Frame generation'), pins?.frame_generation ? pinned : '',
+       renderSegmentedHtml('setting', 'frame_generation', fg === 'off' ? 'default' : fg, quickFg) + (laptop
+diff --git a/launcher/tests/laptop.test.mjs b/launcher/tests/laptop.test.mjs
+index abf7729..0374cd5 100644
+--- a/launcher/tests/laptop.test.mjs
++++ b/launcher/tests/laptop.test.mjs
+@@ -93,3 +93,22 @@ for (const [gpu, provider] of [['NVIDIA GeForce RTX 4070', 'dlss'], ['AMD Radeon
+     })
+   }
+ }
++
++for (const id of ['fast', 'smooth', 'hq', 'pure', 'max']) {
++  test('one launcher switches both modes for ' + id, () => {
++    const { state, applyGraphicsPreset } = fixture()
++    applyGraphicsPreset('mode-balanced')
++    applyGraphicsPreset(id)
++    assert.equal(state.values.upscaler_mode, 'balanced')
++    const cap = id === 'fast' ? '50' : id === 'smooth' ? '45' : '30'
++    assert.equal(state.values.frame_rate, cap)
++    const fg = state.values.frame_generation
++    applyGraphicsPreset('mode-quality')
++    assert.equal(state.values.upscaler_mode, 'quality')
++    assert.equal(state.values.frame_rate, id === 'max' ? '45' : cap)
++    assert.equal(state.values.frame_generation, fg)
++    applyGraphicsPreset('restore')
++    assert.equal(state.values.upscaler_mode, 'balanced')
++    assert.equal(state.values.frame_rate, cap)
++  })
++}
