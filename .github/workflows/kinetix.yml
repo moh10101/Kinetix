@@ -57,6 +57,10 @@ jobs:
           [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
           git -C $work -c core.autocrlf=false apply --whitespace=error $patch
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $patch = Join-Path $PWD 'patches/shader-104.patch'
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
+          git -C $work -c core.autocrlf=false apply --whitespace=error $patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Move-Item $work Kinetix
           tar.exe -a -cf Kinetix-fixed-source.zip Kinetix
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -78,6 +82,18 @@ jobs:
           foreach ($name in 'Kinetix.exe','KinetixCore.exe','START-HERE.txt','shader-replace') {
             if (!(Test-Path -LiteralPath "player/$name")) { throw "Missing $name" }
           }
+          @'
+          import hashlib, pathlib
+          root = pathlib.Path("player/shader-replace")
+          files = sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
+          assert len(files) == 183 and "nvidia-od/191ecaed66eea3b1.compute.dxil" in files
+          digest = hashlib.sha256()
+          for name in files:
+              digest.update(name.encode() + bytes(1) + hashlib.sha256((root / name).read_bytes()).digest())
+          assert digest.hexdigest().encode() in pathlib.Path("player/Kinetix.exe").read_bytes(), "Pack mismatch"
+          print("Verified installed shader pack", len(files), digest.hexdigest())
+          '@ | python -
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\player\KinetixCore.exe --version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
