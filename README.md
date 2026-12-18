@@ -12,10 +12,10 @@ Both builds are based on **0.7.7**. Pick one for a smaller download, or keep bot
 
 | Windows download | Choose this if… | 45 and 50 FPS presets | Max Visuals base cap |
 |---|---|---|---|
-| [HQ ZIP](https://github.com/moh10101/Kinetix/actions/runs/50169680606/artifacts/17171946370) | You prefer sharper detail at 1080p and have GPU headroom. | Quality | 45 FPS |
-| [Original ZIP](https://github.com/moh10101/Kinetix/actions/runs/50162460964/artifacts/17167817579) | You prefer the earlier settings or want to reduce GPU load. | Balanced | 30 FPS |
+| [HQ ZIP](https://github.com/moh10101/Kinetix/releases/download/v0.7.7-hq/Kinetix-HQ-Windows-x64.zip) | You prefer sharper detail at 1080p and have GPU headroom. | Quality | 45 FPS |
+| [Original ZIP](https://github.com/moh10101/Kinetix/releases/download/v0.7.7-original/Kinetix-Original-Windows-x64.zip) | You prefer the earlier settings or want to reduce GPU load. | Balanced | 30 FPS |
 
-Sign in with repository access. Both player ZIPs have the same filename, so extract each before downloading the other. Each includes both executables. No compiler is needed. **Code → Download ZIP** contains the build repository. If an artifact expires, check [Windows builds](https://github.com/moh10101/Kinetix/actions/workflows/kinetix.yml) for a replacement and verify the edition before downloading.
+[Browse both GitHub Releases](https://github.com/moh10101/Kinetix/releases) for update notes, Windows downloads, corresponding source and SHA-256 checksums. Sign in with repository access. Choose the **Windows-x64.zip** asset for your edition. No compiler is needed.
 
 ### What changed in HQ?
 
@@ -27,10 +27,10 @@ Sign in with repository access. Both player ZIPs have the same filename, so extr
 ### Switch versions or roll back
 
 1. Extract the ZIPs into separate folders named `HQ` and `Original` under the same parent. Never mix their files.
-2. Open either folder's `Kinetix.exe`. For a menu, save [Choose-Kinetix.cmd](Choose-Kinetix.cmd) using **Download raw file** beside the two folders and double-click it. Press **1** for HQ, **2** for Original or **3** for update notes.
+2. Open `Kinetix.exe` in the folder for the edition you want to play.
 3. Exit the game before switching. Check your data folder and reselect the desired preset. Both editions can share settings. Switching executables does not roll back settings or saves.
 
-[Original source](https://github.com/moh10101/Kinetix/actions/runs/50162460964/artifacts/17168566849) · [HQ source](https://github.com/moh10101/Kinetix/actions/runs/50169680606/artifacts/17170358382)
+[Original source](https://github.com/moh10101/Kinetix/releases/download/v0.7.7-original/Kinetix-Original-source.zip) · [HQ source](https://github.com/moh10101/Kinetix/releases/download/v0.7.7-hq/Kinetix-HQ-source.zip)
 
 ## Installation
 
@@ -89,6 +89,6 @@ The upstream self-updater is disabled. Extract each update into a new folder and
 
 ## Source, credits and license
 
-Kinetix is an independent community fork of [VODKA](https://github.com/skuza-oss/vodka) 0.7.7 by skuza and contributors. GPL-3.0-or-later applies to the fork, subject to the upstream third-party notices. See `UPSTREAM.md`, `CHANGELOG.md`, `LICENSE` and the bundled notices in the [matching source artifact](https://github.com/moh10101/Kinetix/actions/runs/50169680606/artifacts/17170358382).
+Kinetix is an independent community fork of [VODKA](https://github.com/skuza-oss/vodka) 0.7.7 by skuza and contributors. GPL-3.0-or-later applies to the fork, subject to the upstream third-party notices. See `UPSTREAM.md`, `CHANGELOG.md`, `LICENSE` and the bundled notices in the [matching source artifact](https://github.com/moh10101/Kinetix/releases/download/v0.7.7-hq/Kinetix-HQ-source.zip).
 
 Maintainers can run the [Windows build workflow](https://github.com/moh10101/Kinetix/actions/workflows/kinetix.yml) to reconstruct the source snapshot, apply the [HQ patch](patches/hq.patch), test the frontend and build a matched launcher and runner. Before redistribution, test startup, shader preparation and gameplay on Windows. Supply corresponding source with the binaries and exclude game files, saves, personal settings, caches and proprietary runtime downloads.
