@@ -1,25 +1,70 @@
-# Kinetix
+# Kinetix HQ
 
-Community Windows x64 launcher and runner based on VODKA 0.7.7 by skuza. Modified 17 December 2026. Kinetix is an independent fork. Original credits, contributor acknowledgments and license information are preserved in UPSTREAM.md, CHANGELOG.md, LICENSE and third-party notices.
+**Windows x64 · Community edition 0.7.7 · Independent fork of VODKA**
 
-## Players
+Kinetix brings game setup, shader preparation and graphics presets into one Windows launcher. Choose a preset, prepare shaders and press **Play**. The launcher exits once the runner signals that it is ready.
 
-Use the **Kinetix-Windows-x64.zip** binary release when available. Extract everything and open **Kinetix.exe**. Follow START-HERE.txt. A source archive does not include executables.
+**[Download the Windows player ZIP](https://github.com/moh10101/Kinetix/actions/runs/50169680606/artifacts/17171946370)** · [Installation](#installation) · [Features](#features) · [Presets](#presets) · [Troubleshooting](#troubleshooting)
 
-| Play preset | Base cap | Frame generation | Upscaler |
-|---|---:|---|---|
-| Kinetix 50 | 50 | Off | Balanced |
-| Kinetix 45 | 45 | 2x, 90 displayed FPS target | Balanced |
-| Best Quality | 30 | 2x | Quality |
-| Pure 30 | 30 | Off | Quality |
-| Max Visuals | 30 | 2x | Quality, Series X |
+The player ZIP includes both executables. No compiler, Git or developer tools are required. Sign in to GitHub with access to this repository to download the artifact. If the link expires, open [Kinetix Windows](https://github.com/moh10101/Kinetix/actions/workflows/kinetix.yml), select the latest successful run and download **Kinetix-Windows-x64** under **Artifacts**. GitHub’s green **Code → Download ZIP** button gives you the build repository.
 
-The two higher caps are experimental. Test a warm-cache route with frame generation off first. Compare the F9 and F11 overlays, 1% lows and frame times. More than 33.33 ms per base frame misses the 30 FPS target. No minimum frame rate is guaranteed. High GI is experimental. DLSS is selected for detected RTX adapters, with FSR for other GPUs. Hardware and installed runtimes determine available options. The runner prefers a compatible discrete GPU and checks device identity. Integrated graphics may be selected if no compatible dedicated adapter is available. The 8 GiB RAM warning and VRAM estimate are advisory.
+## Installation
 
-Kinetix keeps the existing Windows data location and uses a separate kinetix-config.json for launcher preferences. It can read prior launcher settings on first run. The game still uses shared settings in the chosen data folder. Check the data path for older portable installations. Use Restore graphics to revert the last preset for that profile. The upstream self-updater is disabled. Use a matching Kinetix launcher and runner together.
+You need Windows x64, a compatible Direct3D 12 GPU and driver, WebView2 and your own compatible game installation. The game and proprietary runtimes are separate. Internet access may be needed during setup.
 
-## Maintainers
+1. **Extract the whole ZIP.** Right-click the download, choose **Extract All** and use a new writable folder on an SSD, such as `C:\Games\Kinetix-HQ`. Keep the DLLs, `shader-replace` and both executables together.
+2. **Open `Kinetix.exe`.** If prompted to **Locate core**, select the matching `KinetixCore.exe` in the same folder.
+3. **Choose your game folder.** Select the directory containing `game_scarlett_master.exe`, or use **Choose file** if offered. If upgrading, verify the existing data folder under **Settings** before playing. Leave saves in place.
+4. **Open System.** Check the detected GPU and install missing recommended components. On a laptop, plug in and verify the dedicated GPU is selected.
+5. **Choose a preset on Play.** For a 1080p RTX laptop with 16 GB RAM, start with **Kinetix 45 · 2× FG**. Check available RAM and the VRAM estimate first.
+6. **Prepare shaders.** In **Settings → Advanced**, select **Full** shader preparation. Open the arrow beside **Play** and choose **Prepare & play**. For a separate preparation pass, choose **Prepare shaders only** and wait for completion.
+7. **On later launches**, open `Kinetix.exe` and press **Play**. Keep the shader cache between sessions.
 
-Run the manual Kinetix Windows workflow in GitHub Actions or double-click Build-Kinetix.cmd on the build PC. The latter requires Windows x64, Rust via rustup with the pinned MSVC toolchain, Visual Studio C++ x64 build tools, Windows SDK with x64 DXC, Node 24 and pnpm 11. The build downloads locked dependencies, checks the frontend, builds the two Rust programs and verifies matching build IDs and shader outputs. Find the ZIP under dist in a new build-specific directory. Users only need the resulting binary ZIP.
+### Why did the launcher close?
 
-Before publishing, verify both executables start on Windows, run the shader preparation and game tests, and publish the exact corresponding source with the binaries. Do not distribute game files, saves, personal settings, caches or proprietary runtime downloads. GPL-3.0-or-later applies to the fork, subject to the upstream third-party notices.
+This is expected during **Play**. Kinetix waits for the runner’s startup signal, then exits to release the launcher and its WebView memory. The game continues independently. Shader-only preparation keeps the launcher open. If the runner exits before signalling readiness, check `launcher.log` for the startup error.
+
+To change presets, exit the game and reopen **Kinetix.exe**. For supported adjustments during play, press **F10**.
+
+## Features
+
+- **Graphics controls.** Choose frame generation off, 2× or 3× and switch between DLSS and XeSS where supported. Adjust fullscreen or borderless mode, tearing and HDR controls for peak brightness, black level, brightness and HUD brightness.
+- **Memory checks.** The Play page warns below 8 GiB of available system RAM. The VRAM bar estimates graphics memory use and cannot predict peak consumption in every scene.
+- **Adaptive shader preparation.** On 16 GB systems, offline preparation can use up to six workers when both physical and commit headroom reach 10 GiB. Concurrency drops as memory tightens. The runner also reduces retained texture data as the GPU budget fills.
+- **Launch behavior.** Windows starts the runner at High priority, never Realtime. The runner prefers a compatible dedicated GPU. Verify the selected adapter on hybrid laptops.
+- **Preset recovery.** Kinetix snapshots graphics settings before applying a preset. Use **Restore graphics** to undo the last preset for that profile. This backup covers graphics settings only.
+- **Input and monitoring.** Raw mouse, keyboard and controller support. Press **F9** for performance readings, **F10** for settings, **F11** to dismiss the performance advisor and **Alt + Enter** to switch display mode.
+
+## Presets
+
+| Preset | Profile | Base FPS cap | Frame generation | Display target |
+|---|---|---:|---|---:|
+| Kinetix 50 · Base | Series S | 50 | Off | 50 FPS |
+| **Kinetix 45 · 2× FG** | **Series S** | **45** | **2×** | **90 FPS** |
+| Best Quality + Locked 30 Base + Low RAM | Series S | 30 | 2× | 60 FPS |
+| Pure 30 Base (No FG) | Series S | 30 | Off | 30 FPS |
+| Max Visuals (Series X) | Series X | 45 | 2× | 90 FPS |
+
+All five target 1080p with Quality upscaling, full textures and experimental High GI. Series S uses 85% draw scale and 70% crowd and traffic density. Max Visuals raises all three to 100% and can require more memory. Detected RTX adapters default to DLSS, with FSR selected on other GPUs. Features depend on hardware and installed runtimes.
+
+**FPS values are targets.** Frame generation adds displayed frames. It cannot prevent slow base frames or guarantee a 30 FPS minimum. To measure rendering performance, use Kinetix 50 with FG off and compare two drives along the same busy route using F9.
+
+## Troubleshooting
+
+| Symptom | What to try |
+|---|---|
+| Missing core or shader files | Extract the complete player ZIP again into a fresh folder. Keep the launcher and runner from the same build. |
+| Startup stops before the game opens | Check the game path, recommended components in System and `launcher.log`. |
+| RAM warning or stuttering | Close memory-heavy apps, keep the Windows page file system-managed and try Series S. If GPU-limited, try Balanced upscaling. |
+| Shaders compile again | Let preparation finish. Use **Clear Shader Cache** only to troubleshoot suspected cache issues, then prepare again. |
+| Wrong GPU | Set `KinetixCore.exe` to **High performance** in Windows graphics settings and verify the adapter after restarting. |
+
+## Updates and saves
+
+The upstream self-updater is disabled. Extract each update into a new folder and retain the previous installation until you verify the new one. Kinetix retains the existing Windows data location and uses `kinetix-config.json` for launcher preferences. It can import prior launcher settings on first run. Game settings remain shared in the selected data folder. Verify the path for older portable installations. Never delete saves to troubleshoot an update.
+
+## Source, credits and license
+
+Kinetix is an independent community fork of [VODKA](https://github.com/skuza-oss/vodka) 0.7.7 by skuza and contributors. GPL-3.0-or-later applies to the fork, subject to the upstream third-party notices. See `UPSTREAM.md`, `CHANGELOG.md`, `LICENSE` and the bundled notices in the [matching source artifact](https://github.com/moh10101/Kinetix/actions/runs/50169680606/artifacts/17170358382).
+
+Maintainers can run the [Windows build workflow](https://github.com/moh10101/Kinetix/actions/workflows/kinetix.yml) to reconstruct the source snapshot, apply the [HQ patch](patches/hq.patch), test the frontend and build a matched launcher and runner. Before redistribution, test startup, shader preparation and gameplay on Windows. Supply corresponding source with the binaries and exclude game files, saves, personal settings, caches and proprietary runtime downloads.
