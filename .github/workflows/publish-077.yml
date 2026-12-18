@@ -1,0 +1,64 @@
+name: Publish verified Kinetix 0.7.7 editions
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-077.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Verify and publish the two Windows builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          fetch() {
+            gh api "repos/$GH_REPO/actions/artifacts/$1/zip" > "$2"
+            echo "$3  $2" | sha256sum -c -
+            unzip -tq "$2"
+          }
+          fetch 17167817579 Kinetix-Original-Windows-x64.zip c9c967084143d9ee722ea2c1687ac6de04860e762b824c65fda7d7a04ca12a3a
+          fetch 17168566849 Original.zip b6cb416dd0e023494eb9a4e5f989df244a6af1c031e6f353f9651d9a4d9ebe74
+          fetch 17171946370 Kinetix-HQ-Windows-x64.zip f373eeeff00e6d4c507a1709502e15c4030bff0b6226c17462fad62b0a6deb04
+          fetch 17170358382 HQ.zip 65bcc57808318d55dad592d601a3557444ad4a6c4a4f5bd483000ed3cc59e540
+          for edition in Original HQ; do
+            unzip -p "$edition.zip" Kinetix-fixed-source.zip > "Kinetix-$edition-source.zip"
+            unzip -tq "Kinetix-$edition-source.zip"
+            sha256sum Kinetix-"$edition"-*.zip > "$edition-SHA256SUMS.txt"
+          done
+          publish() {
+            local edition=$1 tag=$2 target=$3 latest=$4
+            cat > notes.md <<EOF
+          **[Download Kinetix $edition for Windows x64](https://github.com/$GH_REPO/releases/download/$tag/Kinetix-$edition-Windows-x64.zip)**
+
+          $5
+
+          ### Install and play
+
+          1. Extract the complete Windows ZIP into a fresh folder. Keep the two editions separate.
+          2. Open **Kinetix.exe**, choose your own game folder and verify your data folder. Leave existing saves in place.
+          3. Check recommended components in **System**, select a preset, then choose **Prepare & play** from the Play menu.
+          4. The launcher closes when the runner signals readiness. After exiting the game, reopen Kinetix.exe to change settings.
+
+          Both editions include 30 FPS options. FPS caps are targets. Gameplay performance has not been verified on your hardware. No compiler required. Game files and proprietary runtimes are separate.
+
+          [Compare editions and read the setup guide](https://github.com/$GH_REPO/blob/main/README.md#choose-your-version)
+
+          Based on VODKA 0.7.7 by skuza and contributors. See Kinetix-$edition-source.zip for the corresponding build source, GPL license and notices. The automatic GitHub source archives contain the build repository.
+          EOF
+            if ! gh release view "$tag" >/dev/null 2>&1; then
+              gh release create "$tag" --target "$target" --title "Kinetix 0.7.7 — $edition" --latest="$latest" --notes-file notes.md "Kinetix-$edition-Windows-x64.zip" "Kinetix-$edition-source.zip" "$edition-SHA256SUMS.txt"
+            fi
+            gh release view "$tag" --json url,isDraft,assets,targetCommitish | jq -e --arg target "$target" 'select(.isDraft == false and .targetCommitish == $target and (.assets|length)==3) | {url,files:[.assets[].name]}'
+            mkdir "$edition"
+            gh release download "$tag" -D "$edition"
+            (cd "$edition" && sha256sum -c "../$edition-SHA256SUMS.txt")
+          }
+          publish Original v0.7.7-original ce68bb71fb7c2658e8e324073eac19e86759381d false "Choose Original for Balanced upscaling in the 45 and 50 FPS presets and a 30 FPS Max Visuals cap. This edition prioritizes lower GPU load."
+          publish HQ v0.7.7-hq f052232f0e95a09d0e66e9e67da0097e5013b5cd true "HQ switches the 45 and 50 FPS presets to Quality upscaling and raises Max Visuals to 45 FPS. It adjusts shader workers to memory headroom, trims cached textures under GPU pressure and disables slow-frame tracing. Higher quality may increase GPU load."
