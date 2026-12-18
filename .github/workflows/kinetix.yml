@@ -2,8 +2,8 @@ name: Kinetix Windows
 on:
   workflow_dispatch:
   push:
-    branches: [main]
-    paths: ['.github/workflows/kinetix.yml', 'source/**']
+    branches: [main, kinetix-test-110]
+    paths: ['.github/workflows/kinetix.yml', 'source/**', 'patches/**']
 permissions:
   contents: read
 jobs:
@@ -33,12 +33,6 @@ jobs:
           } finally { $zip.Dispose() }
           if ((Get-FileHash Kinetix-source.zip).Hash -ne 'd0b358845c27f92527fb336922f13c2c90b9f127e9c6dd9f486d0e4c40c32649') { throw 'Source checksum mismatch' }
           Expand-Archive Kinetix-source.zip -DestinationPath .
-          $hostFile = Join-Path $PWD 'Kinetix/crates/larp-gpu/src/host.rs'
-          $code = [IO.File]::ReadAllText($hostFile)
-          $marker = 'fn select_device(usage: HostUse)'
-          if (!$code.Contains($marker)) { throw 'Unexpected GPU source' }
-          $alias = 'type SelectedDevice = (ID3D12Device, IDXGIAdapter1, DXGI_ADAPTER_DESC1);'
-          [IO.File]::WriteAllText($hostFile, $code.Replace($marker, $alias + [Environment]::NewLine + $marker))
           $patch = Join-Path $PWD 'patches/hq.patch'
           [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
           $work = Join-Path $env:RUNNER_TEMP 'hq-source'
@@ -61,15 +55,56 @@ jobs:
           [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
           git -C $work -c core.autocrlf=false apply --whitespace=error $patch
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $patch = Join-Path $PWD 'patches/performance-105.patch'
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
+          git -C $work -c core.autocrlf=false apply --whitespace=error $patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $patch = Join-Path $PWD 'patches/tuner-106.patch'
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
+          git -C $work -c core.autocrlf=false apply --whitespace=error $patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $patch = Join-Path $PWD 'patches/stability-107.patch'
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
+          git -C $work -c core.autocrlf=false apply --whitespace=error $patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $patch = Join-Path $PWD 'patches/optimize-108.patch'
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
+          git -C $work -c core.autocrlf=false apply --whitespace=error $patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $patch = Join-Path $PWD 'patches/delivery-109.patch'
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
+          git -C $work -c core.autocrlf=false apply --whitespace=error $patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $patch = Join-Path $PWD 'patches/launch-110.patch'
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
+          git -C $work -c core.autocrlf=false apply --whitespace=error $patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Move-Item $work Kinetix
           tar.exe -a -cf Kinetix-fixed-source.zip Kinetix
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Prepare build tools
         working-directory: Kinetix
         run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+            choco install nsis --yes --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
           npm install --global pnpm@11.21.0
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           rustup show active-toolchain
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Check benchmark math and launcher
+        working-directory: Kinetix
+        run: |
+          Set-Content -Path test_capture.rs -Value '#[path="crates/larp-gpu/src/overlay/perf/benchmark.rs"] mod benchmark;'
+          rustc --edition 2021 --test test_capture.rs -o test_capture.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\test_capture.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Set-Location launcher
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm test
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build and verify Windows release
         working-directory: Kinetix
@@ -78,6 +113,10 @@ jobs:
         run: |
           $zips = @(Get-ChildItem Kinetix/dist -Recurse -Filter Kinetix-Windows-x64.zip)
           if ($zips.Count -ne 1) { throw 'Expected one verified Kinetix package' }
+          New-Item -ItemType Directory -Path packages | Out-Null
+          foreach ($item in 'Kinetix-v1.10-Setup.exe','Kinetix-Windows-x64.zip','SHA256SUMS.txt') {
+            Copy-Item -LiteralPath (Join-Path $zips[0].DirectoryName $item) -Destination packages -ErrorAction Stop
+          }
           Expand-Archive -LiteralPath $zips[0].FullName -DestinationPath player
           foreach ($name in 'Kinetix.exe','KinetixCore.exe','START-HERE.txt','shader-replace') {
             if (!(Test-Path -LiteralPath "player/$name")) { throw "Missing $name" }
@@ -98,6 +137,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
+          name: Kinetix-v1.10-install
+          path: packages/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
           name: Kinetix-Windows-x64
           path: player/
           if-no-files-found: error
@@ -106,3 +150,4 @@ jobs:
           name: Kinetix-corresponding-source
           path: Kinetix-fixed-source.zip
           if-no-files-found: error
+
