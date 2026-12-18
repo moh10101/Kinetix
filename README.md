@@ -1,6 +1,6 @@
-# Kinetix HQ
+# Kinetix v1.01
 
-**Windows x64 · Community edition 0.7.7 · Independent fork of VODKA**
+**Windows x64 · HQ edition · Independent fork of VODKA 0.7.7**
 
 Kinetix brings game setup, shader preparation and graphics presets into one Windows launcher. Choose a preset, prepare shaders and press **Play**. The launcher exits once the runner signals that it is ready.
 
@@ -8,16 +8,16 @@ Kinetix brings game setup, shader preparation and graphics presets into one Wind
 
 ## Choose your version
 
-Both builds are based on **0.7.7**. Pick one for a smaller download, or keep both to switch between sessions.
+Kinetix **v1.00** is Original and **v1.01** is HQ. Both runners report the upstream version **0.7.7**. Pick one for a smaller download, or keep both to switch between sessions.
 
 | Windows download | Choose this if… | 45 and 50 FPS presets | Max Visuals base cap |
 |---|---|---|---|
-| [HQ ZIP](https://github.com/moh10101/Kinetix/releases/download/v0.7.7-hq/Kinetix-HQ-Windows-x64.zip) | You prefer sharper detail at 1080p and have GPU headroom. | Quality | 45 FPS |
-| [Original ZIP](https://github.com/moh10101/Kinetix/releases/download/v0.7.7-original/Kinetix-Original-Windows-x64.zip) | You prefer the earlier settings or want to reduce GPU load. | Balanced | 30 FPS |
+| [Kinetix v1.01 · HQ ZIP](https://github.com/moh10101/Kinetix/releases/download/v1.01/Kinetix-HQ-Windows-x64.zip) | You prefer sharper detail at 1080p and have GPU headroom. | Quality | 45 FPS |
+| [Kinetix v1.00 · Original ZIP](https://github.com/moh10101/Kinetix/releases/download/v1.00/Kinetix-Original-Windows-x64.zip) | You prefer the earlier settings or want to reduce GPU load. | Balanced | 30 FPS |
 
 [Browse both GitHub Releases](https://github.com/moh10101/Kinetix/releases) for update notes, Windows downloads, corresponding source and SHA-256 checksums. Sign in with repository access. Choose the **Windows-x64.zip** asset for your edition. No compiler is needed.
 
-### What changed in HQ?
+### What changed in v1.01 (HQ)?
 
 - **Picture quality.** Kinetix 45 and 50 use Quality upscaling. This renders more detail and can increase GPU load. For the original performance trade-off, select Balanced or use Original.
 - **Max Visuals.** The Series X cap rises from 30 to 45 FPS. With 2× generation the display target rises from 60 to 90 FPS. Actual speed depends on the scene and hardware.
@@ -30,7 +30,7 @@ Both builds are based on **0.7.7**. Pick one for a smaller download, or keep bot
 2. Open `Kinetix.exe` in the folder for the edition you want to play.
 3. Exit the game before switching. Check your data folder and reselect the desired preset. Both editions can share settings. Switching executables does not roll back settings or saves.
 
-[Original source](https://github.com/moh10101/Kinetix/releases/download/v0.7.7-original/Kinetix-Original-source.zip) · [HQ source](https://github.com/moh10101/Kinetix/releases/download/v0.7.7-hq/Kinetix-HQ-source.zip)
+[v1.00 source](https://github.com/moh10101/Kinetix/releases/download/v1.00/Kinetix-Original-source.zip) · [v1.01 source](https://github.com/moh10101/Kinetix/releases/download/v1.01/Kinetix-HQ-source.zip)
 
 ## Installation
 
@@ -89,6 +89,8 @@ The upstream self-updater is disabled. Extract each update into a new folder and
 
 ## Source, credits and license
 
-Kinetix is an independent community fork of [VODKA](https://github.com/skuza-oss/vodka) 0.7.7 by skuza and contributors. GPL-3.0-or-later applies to the fork, subject to the upstream third-party notices. See `UPSTREAM.md`, `CHANGELOG.md`, `LICENSE` and the bundled notices in the [matching source artifact](https://github.com/moh10101/Kinetix/releases/download/v0.7.7-hq/Kinetix-HQ-source.zip).
+Kinetix is an independent community fork of [VODKA](https://github.com/skuza-oss/vodka) 0.7.7 by skuza and contributors. GPL-3.0-or-later applies to the fork, subject to the upstream third-party notices. See `UPSTREAM.md`, `CHANGELOG.md`, `LICENSE` and the bundled notices in the [matching source artifact](https://github.com/moh10101/Kinetix/releases/download/v1.01/Kinetix-HQ-source.zip).
+
+Release titles use **Kinetix v1.00**, **Kinetix v1.01**, **Kinetix v1.02** and so on. Increment the two-digit suffix for each new build, including v1.09 to v1.10. Track the upstream version separately.
 
 Maintainers can run the [Windows build workflow](https://github.com/moh10101/Kinetix/actions/workflows/kinetix.yml) to reconstruct the source snapshot, apply the [HQ patch](patches/hq.patch), test the frontend and build a matched launcher and runner. Before redistribution, test startup, shader preparation and gameplay on Windows. Supply corresponding source with the binaries and exclude game files, saves, personal settings, caches and proprietary runtime downloads.
