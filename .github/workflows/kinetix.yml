@@ -84,6 +84,8 @@ jobs:
           git -C $work -c core.autocrlf=false apply --whitespace=error $patch
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Move-Item $work Kinetix
+          tar.exe -a -cf Kinetix-fixed-source.zip Kinetix
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Prepare build tools
         working-directory: Kinetix
         run: |
@@ -142,3 +144,19 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\player\KinetixCore.exe --version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kinetix-v1.11-install
+          path: packages/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kinetix-Windows-x64
+          path: player/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kinetix-corresponding-source
+          path: Kinetix-fixed-source.zip
+          if-no-files-found: error
+
