@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Kinetix Benchmark Report</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#0e1116;--fg:#e6e8ee;--mut:#8b93a5;--card:#171b23;--ok:#3ecf8e;--bad:#ff6b6b;--warn:#f5b942;--acc:#ff7a2f}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,Segoe UI,sans-serif;padding:24px;max-width:1100px;margin:auto}
+h1{font-size:22px;margin:0 0 4px}h1 b{color:var(--acc)}p.s{color:var(--mut);margin:0 0 16px}
+#drop{border:2px dashed #2c3444;border-radius:12px;padding:28px;text-align:center;color:var(--mut);cursor:pointer}
+#drop.on{border-color:var(--acc);color:var(--fg)}
+table{width:100%;border-collapse:collapse;margin:16px 0;background:var(--card);border-radius:10px;overflow:hidden;display:block;overflow-x:auto}
+th,td{padding:8px 12px;text-align:right;white-space:nowrap}th:first-child,td:first-child{text-align:left}
+th{color:var(--mut);font-weight:600;border-bottom:1px solid #262d3b}
+.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
+.card{background:var(--card);border-radius:10px;padding:14px 16px;margin:12px 0}
+.bar{display:flex;height:14px;border-radius:7px;overflow:hidden;margin:6px 0 2px;background:#222}
+.bar i{display:block}li{margin:4px 0}small{color:var(--mut)}
+</style></head><body>
+<h1><b>Kinetix</b> Benchmark Report</h1>
+<p class="s">Drop the <code>*-frames.csv</code> files from Kinetix-Bench.ps1 (PresentMon output) here, optionally with the matching <code>*-system.csv</code>. Upstream is the baseline when available. Use FG off. Everything is computed locally in your browser from your data.</p>
+<div id="drop">Drop CSV files here or click to choose<input id="f" type="file" accept=".csv" multiple hidden></div>
+<div id="out"></div>
+<script>
+function parseCSV(t){
+ const lines=t.replace(/^\uFEFF/,'').split(/\r?\n/).filter(x=>x.trim());
+ function row(line){let cells=[],field='',q=false;for(let i=0;i<line.length;i++){
+ const ch=line[i];if(ch==='"'){if(q&&line[i+1]==='"'){field+=ch;i++}else q=!q}
+ else if(!q&&ch===','){cells.push(field.trim());field=''}else field+=ch}
+ cells.push(field.trim());return cells}
+ return {h:row(lines.shift()||''),rows:lines.map(row)}}
+function frameTimes(c){
+ for(const key of ['ProcessID','SwapChainAddress']){
+ const col=c.h.indexOf(key);if(col>=0&&new Set(c.rows.map(r=>r[col])).size>1)return null}
+ const i=['MsBetweenPresents','FrameTime','CPUFrameTime'].map(k=>c.h.indexOf(k)).find(x=>x>=0);
+ if(i===undefined)return null;
+ return c.rows.map(r=>Number(r[i])).filter(x=>Number.isFinite(x)&&x>0)}
+function stats(ft){const n=ft.length,s=[...ft].sort((a,b)=>b-a),avg=ft.reduce((a,b)=>a+b,0)/n;
+ const low=f=>{const k=Math.max(1,Math.ceil(n*f));return 1000/(s.slice(0,k).reduce((a,b)=>a+b,0)/k)};
+ const pc=p=>s[n-Math.ceil(n*p)];const over=t=>ft.filter(x=>x>t).length;
+ return{frames:n,avgFPS:1000/avg,minFPS:1000/s[0],low1:low(.01),low01:low(.001),p50:pc(.5),p95:pc(.95),p99:pc(.99),
+  o25:over(25),o33:over((1000/30)),o50:over(50),o100:over(100),worst:s[0],
+  buckets:[ft.filter(x=>x<=16.7).length,ft.filter(x=>x>16.7&&x<=25).length,ft.filter(x=>x>25&&x<=(1000/30)).length,ft.filter(x=>x>(1000/30)&&x<=50).length,ft.filter(x=>x>50).length].map(v=>v/n)}}
+function sysStats(c){if(!c)return null;const g=k=>{const i=c.h.indexOf(k);return i<0?[]:c.rows.map(r=>parseFloat(r[i])).filter(x=>!isNaN(x))};
+ const cpu=g('CpuPct'),ram=g('RamUsedGB');return{cpuAvg:cpu.length?cpu.reduce((a,b)=>a+b,0)/cpu.length:NaN,cpuMax:cpu.length?Math.max(...cpu):NaN,ramMax:ram.length?Math.max(...ram):NaN}}
+function verdicts(s){const v=[];
+ v.push(s.low1>=30?['ok','1% low meets the 30 FPS target']:['bad','1% low is below 30 FPS ('+s.low1.toFixed(1)+')']);
+ v.push(s.p99<=(1000/30)?['ok','99th-percentile frame time is within 33.3 ms']:['bad','99th-percentile frame time is '+s.p99.toFixed(1)+' ms (target 33.3 ms)']);
+ if(s.o100>0)v.push(['bad',s.o100+' frame(s) over 100 ms: visible freezes']);else v.push(['ok','No frames over 100 ms']);
+ if(s.o50>0)v.push(['warn',s.o50+' frame(s) over 50 ms']);
+ if(s.avgFPS>0&&s.low1/s.avgFPS<0.6)v.push(['warn','Large gap between average and 1% low: stutter-dominated, not throughput-limited']);
+ return v}
+const f2=x=>isFinite(x)?x.toFixed(1):'–';
+function render(runs){const o=document.getElementById('out');const base=runs[0];
+ const cols=[['Avg FPS','avgFPS',1],['Min FPS','minFPS',1],['1% low','low1',1],['0.1% low','low01',1],['P50 ms','p50',-1],['P95 ms','p95',-1],['P99 ms','p99',-1],['>25 ms','o25',-1],['>33.33 ms','o33',-1],['>50 ms','o50',-1],['>100 ms','o100',-1],['Worst ms','worst',-1]];
+ let h='<table><tr><th>Run</th>'+cols.map(c=>'<th>'+c[0]+'</th>').join('')+'<th>Peak CPU %</th><th>Peak RAM GB</th></tr>';
+ for(const r of runs){h+='<tr><td>'+r.name+'</td>'+cols.map(c=>{const v=r.s[c[1]],b=base.s[c[1]];let cls='';if(r!==base&&b!==v){cls=((v>b)===(c[2]>0))?'ok':'bad'}return'<td class="'+cls+'">'+(Number.isInteger(v)?v:f2(v))+'</td>'}).join('')+'<td>'+f2(r.y&&r.y.cpuMax)+'</td><td>'+f2(r.y&&r.y.ramMax)+'</td></tr>'}
+ h+='</table><small>Colour = better/worse than the first (baseline) run.</small>';
+ for(const r of runs){h+='<div class="card"><b>'+r.name+'</b> <small>'+r.s.frames+' frames</small><div class="bar">'+
+  r.s.buckets.map((b,i)=>'<i style="width:'+(b*100)+'%;background:'+['#3ecf8e','#9be564','#f5b942','#ff9a5c','#ff6b6b'][i]+'"></i>').join('')+
+  '</div><small>≤16.7 ms · ≤25 · ≤33.3 · ≤50 · &gt;50 ms</small><ul>'+verdicts(r.s).map(v=>'<li class="'+v[0]+'">'+v[1]+'</li>').join('')+'</ul></div>'}
+ h+='<div class="card"><small><b>Reading this:</b> These are application frame intervals. Disable frame generation for all comparisons. Compare runs only with identical settings, resolution, profile and route. A high CPU peak with low GPU load suggests a CPU-bound scene; this report cannot see GPU load or per-thread CPU, so use a profiler for root cause.</small></div>';
+ o.innerHTML=h}
+async function load(files){const frames=Object.create(null),sys=Object.create(null);
+ for(const f of files){const t=await f.text(),c=parseCSV(t),m=f.name.match(/^(.*)-(frames|system)\.csv$/i);
+  if(m&&m[2].toLowerCase()==='system')sys[m[1]]=c;else frames[m?m[1]:f.name.replace(/\.csv$/i,'')]=c}
+ const runs=[];for(const k of Object.keys(frames).sort((a,b)=>Number(b==='upstream')-Number(a==='upstream'))){const ft=frameTimes(frames[k]);if(!ft||ft.length<100){continue}
+  runs.push({name:k.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;"),s:stats(ft),y:sysStats(sys[k])})}
+ if(!runs.length){document.getElementById('out').innerHTML='<p class="bad">Use one process and swap chain per file with at least 100 valid frame times.</p>';return}
+ render(runs)}
+const d=document.getElementById('drop'),i=document.getElementById('f');
+d.onclick=()=>i.click();i.onchange=()=>load([...i.files]);
+d.ondragover=e=>{e.preventDefault();d.classList.add('on')};d.ondragleave=()=>d.classList.remove('on');
+d.ondrop=e=>{e.preventDefault();d.classList.remove('on');load([...e.dataTransfer.files])};
+</script></body></html>
