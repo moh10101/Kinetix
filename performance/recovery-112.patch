@@ -1,0 +1,311 @@
+diff --git a/.github/workflows/kinetix.yml b/.github/workflows/kinetix.yml
+index 5326712..d41e92a 100644
+--- a/.github/workflows/kinetix.yml
++++ b/.github/workflows/kinetix.yml
+@@ -35,7 +35,7 @@ jobs:
+           $zips = @(Get-ChildItem dist -Recurse -Filter Kinetix-Windows-x64.zip)
+           if ($zips.Count -ne 1) { throw 'Expected one verified Kinetix package' }
+           New-Item -ItemType Directory -Path packages | Out-Null
+-          foreach ($item in 'Kinetix-v1.11-Setup.exe','Kinetix-Windows-x64.zip','SHA256SUMS.txt') {
++          foreach ($item in 'Kinetix-v1.12-Setup.exe','Kinetix-Windows-x64.zip','SHA256SUMS.txt') {
+             Copy-Item -LiteralPath (Join-Path $zips[0].DirectoryName $item) -Destination packages -ErrorAction Stop
+           }
+           Expand-Archive -LiteralPath $zips[0].FullName -DestinationPath player
+@@ -46,7 +46,7 @@ jobs:
+           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+       - uses: actions/upload-artifact@v4
+         with:
+-          name: Kinetix-v1.11-install
++          name: Kinetix-v1.12-install
+           path: packages/
+           if-no-files-found: error
+       - uses: actions/upload-artifact@v4
+diff --git a/START-HERE.txt b/START-HERE.txt
+index c342e2e..138116b 100644
+--- a/START-HERE.txt
++++ b/START-HERE.txt
+@@ -1,13 +1,13 @@
+-KINETIX  /  Windows x64  /  v1.11 (VODKA 0.7.7)
++KINETIX  /  Windows x64  /  v1.12 (VODKA 0.7.7)
+ 
+ WINDOWS INSTALLATION
+-Use Kinetix-v1.11-Setup.exe from a completed Windows build. It installs
++Use Kinetix-v1.12-Setup.exe from a completed Windows build. It installs
+ under your Windows account. Launch Kinetix from the Start menu and go to
+ step 3. To use the portable ZIP instead, start with step 1.
+ 
+ FIRST RUN
+ 1. Plug in your laptop. Extract the ENTIRE player ZIP to a new writable folder
+-   on a local SSD, for example C:\Games\Kinetix-v1.11. Keep your old folder.
++   on a local SSD, for example C:\Games\Kinetix-v1.12. Keep your old folder.
+    Keep KinetixCore.exe, the DLLs and shader-replace beside Kinetix.exe.
+ 2. Double-click Kinetix.exe. No compiler is required. Windows x64, WebView2,
+    compatible D3D12 hardware and drivers are required. The game and proprietary
+@@ -26,8 +26,9 @@ FIRST RUN
+    preparation and launch. Keep your existing cache. For later runs use
+    Play to reuse the prepared profile. For manual setup follow steps 6a and 7.
+ 6a. On Play, choose Balanced for lower GPU load or Quality for more detail.
+-   Start with Stable 30 for a 30 FPS base target without frame generation.
+-   It selects Quality, 90% draw, 60% traffic and crowds, Medium GI and full textures.
++   Reapply Stable 30 after updating for Ultra Quality, full textures, 50% crowds
++   and traffic and a 30 FPS target without frame generation.
++   It uses 90% draw distance and Medium GI.
+    Clarity 30 forces Quality with full textures, High GI, 100% draw,
+    50% crowds and traffic and 2x frame generation. Check for DLSS on RTX.
+    To measure real FPS, choose Quality then Kinetix 50 Base. It and Kinetix
+diff --git a/crates/larp-gpu/src/heaps.rs b/crates/larp-gpu/src/heaps.rs
+index af24c2e..d1a3bee 100644
+--- a/crates/larp-gpu/src/heaps.rs
++++ b/crates/larp-gpu/src/heaps.rs
+@@ -312,7 +312,8 @@ pub(crate) fn low_ram() -> bool {
+ // one sample and stay lean until both commit and physical RAM recover.
+ fn ram_pressure(previous: bool, headroom: Option<(u64, u64)>) -> bool {
+     let Some((commit, physical)) = headroom else { return previous };
+-    commit.min(physical) < if previous { 3 << 30 } else { 2 << 30 }
++    commit < (if previous { 5 << 30 } else { 4 << 30 })
++        || physical < (if previous { 3 << 30 } else { 2 << 30 })
+ }
+ 
+ fn upload_spares(ram: bool, headroom: Option<(u64, u64)>, video: Option<[u64; 4]>, previous: usize) -> usize {
+@@ -911,9 +912,9 @@ mod tests {
+         for sample in [(gib, 8 * gib), (8 * gib, gib)] {
+             assert!(ram_pressure(false, Some(sample)));
+         }
+-        assert!(!ram_pressure(false, Some((2 * gib, 2 * gib))));
++        assert!(ram_pressure(false, Some((4 * gib - 1, 8 * gib))));
+         assert!(ram_pressure(true, Some((3 * gib, 3 * gib - 1))));
+-        assert!(!ram_pressure(true, Some((3 * gib, 3 * gib))));
++        assert!(!ram_pressure(true, Some((5 * gib, 3 * gib))));
+         for previous in [true, false] {
+             assert_eq!(ram_pressure(previous, None), previous);
+         }
+diff --git a/crates/larp-gpu/src/overlay/advisor.rs b/crates/larp-gpu/src/overlay/advisor.rs
+index 07f3bd2..5d0554d 100644
+--- a/crates/larp-gpu/src/overlay/advisor.rs
++++ b/crates/larp-gpu/src/overlay/advisor.rs
+@@ -538,7 +538,7 @@ impl Diagnosis {
+             Diagnosis::Measuring => "-".into(),
+             Diagnosis::VramFull { usage: Some(u), .. } => format!("VRAM {:.1}/{:.1} GB", gb(u.used), gb(u.budget)),
+             Diagnosis::VramFull { usage: None, .. } => "VRAM full".into(),
+-            Diagnosis::LowMemory { left, shared: false } => format!("RAM {:.1} GB left", gb(left)),
++            Diagnosis::LowMemory { left, shared: false } => format!("Commit {:.1} GB left", gb(left)),
+             Diagnosis::LowMemory { left, shared: true } => format!("shared {:.1} GB left", gb(left)),
+             Diagnosis::CompilingShaders { left } if left > 999_999 => "999k+ pipelines left".into(),
+             Diagnosis::CompilingShaders { left } => format!("{left} pipelines left"),
+diff --git a/launcher/src-tauri/src/main.rs b/launcher/src-tauri/src/main.rs
+index 216a147..0683029 100644
+--- a/launcher/src-tauri/src/main.rs
++++ b/launcher/src-tauri/src/main.rs
+@@ -125,6 +125,23 @@ fn load_when_available(state: &Launcher, waiting: impl FnOnce()) -> Reply<Bootst
+     })
+ }
+ 
++#[tauri::command]
++fn available_commit_bytes() -> Option<u64> {
++    #[cfg(windows)]
++    {
++        use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
++        let mut info = MEMORYSTATUSEX {
++            dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
++            ..Default::default()
++        };
++        // SAFETY: info is writable and dwLength describes the complete structure.
++        unsafe { GlobalMemoryStatusEx(&mut info) }.ok()?;
++        Some(info.ullAvailPageFile)
++    }
++    #[cfg(not(windows))]
++    { None }
++}
++
+ #[tauri::command]
+ fn available_ram_bytes() -> Option<u64> {
+     #[cfg(windows)]
+@@ -856,6 +873,7 @@ fn main() {
+             hardware_info,
+             set_gpu,
+             available_ram_bytes,
++            available_commit_bytes,
+             check_path,
+             first_run::inspect_game_dir,
+             save_config,
+diff --git a/launcher/src-tauri/src/platform/windows/launch.rs b/launcher/src-tauri/src/platform/windows/launch.rs
+index 081f668..7cd7588 100644
+--- a/launcher/src-tauri/src/platform/windows/launch.rs
++++ b/launcher/src-tauri/src/platform/windows/launch.rs
+@@ -40,7 +40,6 @@ impl LaunchContext {
+         // Use Windows scheduling and the runner’s topology-aware translation pool.
+         cmd.creation_flags(CREATE_NO_WINDOW.0)
+             .env("LARP_HITCH_MS", "0")
+-            .env("LARP_DEPTH_OF_FIELD", "0")
+             .env("LARP_THIN_TRACE_MS", "0")
+             .arg("run")
+             .arg(c.paths.game_dir.join(GAME_EXE))
+diff --git a/launcher/src-tauri/src/process/tests_contract.rs b/launcher/src-tauri/src/process/tests_contract.rs
+index 9974886..3464799 100644
+--- a/launcher/src-tauri/src/process/tests_contract.rs
++++ b/launcher/src-tauri/src/process/tests_contract.rs
+@@ -63,7 +63,6 @@ fn play() -> Env {
+     let mut env = shared();
+     env.extend([
+         ("LARP_HITCH_MS", "0"),
+-        ("LARP_DEPTH_OF_FIELD", "0"),
+         ("LARP_THIN_TRACE_MS", "0"),
+         ("LARP_DS_TRIGGER_STRENGTH", "strong"),
+         ("LARP_LAZY_PIPELINES", "0"),
+diff --git a/launcher/src/graphics-presets.ts b/launcher/src/graphics-presets.ts
+index 5e4f0f5..6ef6ee0 100644
+--- a/launcher/src/graphics-presets.ts
++++ b/launcher/src/graphics-presets.ts
+@@ -60,21 +60,25 @@ function laptopPresets() {
+     const speed = stable || (trial && !max) || id === 'fast' || id === 'smooth'
+     const clarity = id === 'clear'
+     const useBalanced = trial ? id === 'testB' : balanced && !clarity && !stable
+-    const density = stable ? '60%' : trial ? '50%' : max ? '100%' : speed || clarity ? '50%' : '70%'
++    const density = stable ? '50%' : trial ? '50%' : max ? '100%' : speed || clarity ? '50%' : '70%'
+     const settings: Values = {
+-      upscaler: provider, upscaler_mode: useBalanced ? 'balanced' : 'quality', upscaler_sharpener: 'rcas', upscaler_sharpening: '0.3',
++      upscaler: provider, upscaler_mode: stable ? 'ultra quality' : useBalanced ? 'balanced' : 'quality', upscaler_sharpener: 'rcas', upscaler_sharpening: '0.3',
+       frame_rate: cap, frame_generation: generation,
+       frame_generator: provider, reflex: rtx ? 'boost' : 'off', texture_detail: 'full',
+       global_illumination_quality: speed ? 'medium' : 'high', ray_reconstruction: 'off', neural_rendering: 'off',
+       motion_blur: 'off', depth_of_field: 'off', aim_vignette: 'off', dark_edges: 'off',
+       heat_haze: 'off', draw_scale: stable ? '90%' : max || clarity ? '100%' : speed ? '80%' : '85%', crowd_density: density, traffic_density: density,
+     }
++    if (stable || id === 'max') {
++      Object.assign(settings, { depth_of_field: 'default', aim_vignette: 'default',
++        dark_edges: 'default', heat_haze: 'default', upscaler_sharpening: '0.1' })
++    }
+     const launch = {
+       console: max ? 'series-x' : 'series-s', resolution: '1920x1080',
+       rt: 'off', asyncCompute: true, allowTearing: false, lazyPipelines: false, useMfgUnlocker: rtx && generation !== 'off',
+     }
+     const description = [max ? 'Series X' : 'Series S', '1080p', provider.toUpperCase(),
+-      useBalanced ? 'Balanced' : 'Quality', speed ? 'Medium GI' : 'High GI (experimental)',
++      stable ? 'Ultra Quality' : useBalanced ? 'Balanced' : 'Quality', speed ? 'Medium GI' : 'High GI (experimental)',
+       generation === 'off' ? cap + ' FPS target' : cap + ' → ' + Number(cap) * 2 + ' FPS target'].join(' · ')
+     return { id, label, description, launch, settings }
+   })
+diff --git a/launcher/src/shell.ts b/launcher/src/shell.ts
+index f0795b8..9121671 100644
+--- a/launcher/src/shell.ts
++++ b/launcher/src/shell.ts
+@@ -368,6 +368,12 @@ async function launchProcess(kind: ProcessKind, playAfter = false): Promise<void
+     // That work can still be waiting to enter the config queue.
+     const revision = state.updateRevision
+     if (kind === 'play' && !state.config.linux && state.hardware?.gpu) {
++      const commit = await invoke<number | null>('available_commit_bytes').catch(() => null)
++      if (commit != null && commit < 8 * 2 ** 30) {
++        if (!await confirmAction('Low Windows commit headroom',
++          `${(commit / 2 ** 30).toFixed(1)} GiB left before the Windows commit limit. Close unused apps and check that the paging file is system managed. Continuing may cause stalls or a crash.`,
++          'Launch anyway')) return
++      }
+       const available = await invoke<number | null>('available_ram_bytes').catch(() => null)
+       if (available !== null && available < 8 * 2 ** 30) {
+         const free = (Math.floor(available * 10 / 2 ** 30) / 10).toFixed(1)
+diff --git a/launcher/src/updates.ts b/launcher/src/updates.ts
+index bffa318..2b74dc3 100644
+--- a/launcher/src/updates.ts
++++ b/launcher/src/updates.ts
+@@ -33,7 +33,7 @@ function releaseSummary(info: UpdateInfo): string {
+ 
+ function updateMenu(): string {
+   if (state.boot.platform?.archive === 'Kinetix-Windows-x64.zip') {
+-    return `<div class="kinetix-version">Kinetix · v1.11</div>`
++    return `<div class="kinetix-version">Kinetix · v1.12</div>`
+   }
+   return `<button type="button" class="rail-update-btn" id="rail-update-btn" popovertarget="update-menu"
+       aria-label="${tx('Kinetix version')}"></button>
+diff --git a/launcher/tests/cache-path.test.mjs b/launcher/tests/cache-path.test.mjs
+index b07d49f..cb98038 100644
+--- a/launcher/tests/cache-path.test.mjs
++++ b/launcher/tests/cache-path.test.mjs
+@@ -329,7 +329,7 @@ test('RTX laptop guard checks available RAM immediately before Play', async () =
+     s.hardware = { gpu: 'NVIDIA GeForce RTX 5070 Ti Laptop GPU' }
+     const original = s.invoke
+     let warnings = 0
+-    s.invoke = async (cmd, args) => cmd === 'available_ram_bytes' ? bytes : original(cmd, args)
++    s.invoke = async (cmd, args) => cmd === 'available_commit_bytes' ? 12 * 2 ** 30 : cmd === 'available_ram_bytes' ? bytes : original(cmd, args)
+     s.confirmAction = async () => { warnings++; return proceed }
+     await s.launchProcess('play')
+     assert.equal(warnings, Number(bytes < 8 * 2 ** 30))
+@@ -341,10 +341,24 @@ test('RTX laptop guard checks available RAM immediately before Play', async () =
+ test('an unavailable tuner cannot block Play', async () => {
+   const s = fixture()
+   s.hardware = { gpu: 'NVIDIA GeForce RTX 5070 Ti Laptop GPU' }
+-  s.invoke = ((invoke) => (cmd, args) => cmd === 'available_ram_bytes' ? Promise.resolve(12 * 2 ** 30) : invoke(cmd, args))(s.invoke)
++  s.invoke = ((invoke) => (cmd, args) => ['available_ram_bytes','available_commit_bytes'].includes(cmd) ? Promise.resolve(12 * 2 ** 30) : invoke(cmd, args))(s.invoke)
+   let attempts = 0
+   s.markRun = () => { attempts++; throw Error('local history unavailable') }
+   await s.launchProcess('play')
+   assert.equal(attempts, 1)
+   assert.equal(s.started.length, 1)
+ })
++
++test('low commit can cancel Play even with 12 GiB of available RAM', async () => {
++  const s = fixture()
++  s.hardware = { gpu: 'NVIDIA GeForce RTX 5070 Ti Laptop GPU' }
++  const original = s.invoke
++  s.invoke = async (cmd, args) => cmd === 'available_commit_bytes' ? 2 ** 29 :
++    cmd === 'available_ram_bytes' ? 12 * 2 ** 30 : original(cmd, args)
++  let warning
++  s.confirmAction = async (title, body) => { warning = title + body; return false }
++  await s.launchProcess('play')
++  assert.match(warning, /commit headroom.*0\.5 GiB/)
++  assert.equal(s.started.length, 0)
++  assert.equal(s.starting, false)
++})
+diff --git a/launcher/tests/laptop.test.mjs b/launcher/tests/laptop.test.mjs
+index 0d602e2..83b3bcc 100644
+--- a/launcher/tests/laptop.test.mjs
++++ b/launcher/tests/laptop.test.mjs
+@@ -34,7 +34,7 @@ for (const [id, fg, scale] of [['hq', '2x', '85%'], ['pure', 'off', '85%'], ['ma
+     assert.equal(state.values.draw_scale, scale)
+     assert.equal(state.values.texture_detail, 'full')
+     assert.equal(state.values.upscaler_sharpener, 'rcas')
+-    assert.equal(state.values.upscaler_sharpening, '0.3')
++    assert.equal(state.values.upscaler_sharpening, id === 'max' ? '0.1' : '0.3')
+     assert.equal(state.values.crowd_density, id === 'max' ? '100%' : '70%')
+     assert.equal(state.values.traffic_density, state.values.crowd_density)
+     assert.equal(state.config.launch.asyncCompute, true)
+@@ -42,7 +42,7 @@ for (const [id, fg, scale] of [['hq', '2x', '85%'], ['pure', 'off', '85%'], ['ma
+     assert.equal(state.config.launch.allowTearing, false)
+     assert.equal(state.values.reflex, 'boost')
+     for (const key of ['motion_blur', 'depth_of_field', 'aim_vignette', 'dark_edges',
+-      'heat_haze', 'neural_rendering', 'ray_reconstruction']) assert.equal(state.values[key], 'off')
++      'heat_haze', 'neural_rendering', 'ray_reconstruction']) assert.equal(state.values[key], id === 'max' && ['depth_of_field', 'aim_vignette', 'dark_edges', 'heat_haze'].includes(key) ? undefined : 'off')
+     assert.equal(state.values.global_illumination_quality, 'high')
+     assert.equal(state.config.launch.rt, 'off')
+     assert.equal(state.config.launch.console, id === 'max' ? 'series-x' : 'series-s')
+@@ -153,8 +153,8 @@ test('Stable 30 uses a fixed base cap and restores the previous profile', () =>
+   state.values.upscaler_mode = 'balanced'
+   applyGraphicsPreset('stable')
+   for (const [k, value] of Object.entries({
+-    upscaler: 'dlss', upscaler_mode: 'quality', frame_rate: '30', frame_generation: 'off',
+-    crowd_density: '60%', traffic_density: '60%', draw_scale: '90%', texture_detail: 'full',
++    upscaler: 'dlss', upscaler_mode: 'ultra quality', frame_rate: '30', frame_generation: 'off',
++    crowd_density: '50%', traffic_density: '50%', upscaler_sharpening: '0.1', draw_scale: '90%', texture_detail: 'full',
+     global_illumination_quality: 'medium',
+   })) assert.equal(state.values[k], value)
+   assert.equal(state.config.launch.useMfgUnlocker, false)
+diff --git a/scripts/build-release.ps1 b/scripts/build-release.ps1
+index 52ff2d8..a8167da 100644
+--- a/scripts/build-release.ps1
++++ b/scripts/build-release.ps1
+@@ -380,7 +380,7 @@ foreach ($source in $sources) {
+ 
+ $package = 'Kinetix-Windows-x64'
+ $zipName = "$package.zip"
+-$setupName = 'Kinetix-v1.11-Setup.exe'
++$setupName = 'Kinetix-v1.12-Setup.exe'
+ $linuxName = 'vodka-linux-x86_64.tar.gz'
+ $dist = Join-Path $repo 'dist'
+ $dist = Join-Path $dist $buildId
+@@ -513,7 +513,7 @@ try {
+         }
+         Set-Content -LiteralPath $uninstallFiles -Value $deletes -Encoding ascii
+         Invoke-Build $repo @{} {
+-            & $makensis /V2 "/DVERSION=1.11" "/DPAYLOAD=$payload" "/DICON=$icon" "/DOUTFILE=$setup" "/DUNINSTALL_FILES=$uninstallFiles" $nsi
++            & $makensis /V2 "/DVERSION=1.12" "/DPAYLOAD=$payload" "/DICON=$icon" "/DOUTFILE=$setup" "/DUNINSTALL_FILES=$uninstallFiles" $nsi
+         }
+         if (-not (Test-Path -LiteralPath $setup -PathType Leaf) -or (Get-Item -LiteralPath $setup).Length -lt 1MB) {
+             throw "NSIS installer '$setup' is missing or unexpectedly small."
