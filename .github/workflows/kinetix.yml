@@ -2,8 +2,8 @@ name: Kinetix Windows
 on:
   workflow_dispatch:
   push:
-    branches: [main, kinetix-test-110]
-    paths: ['.github/workflows/kinetix.yml', 'source/**', 'patches/**', 'engine/**', 'performance/**']
+    branches: [kinetix-test-110]
+    paths: ['.github/workflows/kinetix.yml','build113/**']
 permissions:
   contents: read
 jobs:
@@ -17,150 +17,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
         with:
-          node-version: '24'
-      - name: Verify and unpack the private source snapshot
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $zip = [IO.File]::Create((Join-Path $PWD 'Kinetix-source.zip'))
-          try {
-            foreach ($i in 0..28) {
-              $file = Join-Path $PWD ('source/part{0:D2}' -f $i)
-              $inputStream = [IO.File]::OpenRead($file)
-              try { $inputStream.CopyTo($zip) } finally { $inputStream.Dispose() }
-            }
-          } finally { $zip.Dispose() }
-          if ((Get-FileHash Kinetix-source.zip).Hash -ne 'd0b358845c27f92527fb336922f13c2c90b9f127e9c6dd9f486d0e4c40c32649') { throw 'Source checksum mismatch' }
-          Expand-Archive Kinetix-source.zip -DestinationPath .
-          $patch = Join-Path $PWD 'patches/hq.patch'
-          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
-          $work = Join-Path $env:RUNNER_TEMP 'hq-source'
-          Move-Item Kinetix $work
-          git -C $work -c core.autocrlf=false apply --whitespace=error $patch
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $patch = Join-Path $PWD 'patches/startup-102.patch'
-          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
-          git -C $work -c core.autocrlf=false apply --whitespace=error $patch
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $patch = Join-Path $PWD 'patches/gpu-103.patch'
-          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
-          git -C $work -c core.autocrlf=false apply --whitespace=error $patch
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $patch = Join-Path $PWD 'patches/unified-103.patch'
-          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
-          git -C $work -c core.autocrlf=false apply --whitespace=error $patch
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $patch = Join-Path $PWD 'patches/shader-104.patch'
-          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
-          git -C $work -c core.autocrlf=false apply --whitespace=error $patch
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $patch = Join-Path $PWD 'patches/performance-105.patch'
-          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
-          git -C $work -c core.autocrlf=false apply --whitespace=error $patch
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $patch = Join-Path $PWD 'patches/tuner-106.patch'
-          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
-          git -C $work -c core.autocrlf=false apply --whitespace=error $patch
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $patch = Join-Path $PWD 'patches/stability-107.patch'
-          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
-          git -C $work -c core.autocrlf=false apply --whitespace=error $patch
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $patch = Join-Path $PWD 'patches/optimize-108.patch'
-          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
-          git -C $work -c core.autocrlf=false apply --whitespace=error $patch
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $patch = Join-Path $PWD 'patches/delivery-109.patch'
-          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
-          git -C $work -c core.autocrlf=false apply --whitespace=error $patch
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $patch = Join-Path $PWD 'patches/launch-110.patch'
-          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
-          git -C $work -c core.autocrlf=false apply --whitespace=error $patch
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $patch = Join-Path $PWD 'engine/streaming-111.patch'
-          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
-          git -C $work -c core.autocrlf=false apply --whitespace=error $patch
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $patch = Join-Path $PWD 'performance/recovery-112.patch'
-          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
-          git -C $work -c core.autocrlf=false apply --whitespace=error $patch
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Move-Item $work Kinetix
-          tar.exe -a -cf Kinetix-fixed-source.zip Kinetix
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Prepare build tools
-        working-directory: Kinetix
-        run: |
-          if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
-            choco install nsis --yes --no-progress
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
-          npm install --global pnpm@11.21.0
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          rustup show active-toolchain
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Check benchmark math and launcher
-        working-directory: Kinetix
-        run: |
-          Set-Content -Path test_capture.rs -Value '#[path="crates/larp-gpu/src/overlay/perf/benchmark.rs"] mod benchmark;'
-          rustc --edition 2021 --test test_capture.rs -o test_capture.exe
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          .\test_capture.exe
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Set-Content -Path test_ranges.rs -Value '#[path="crates/larp-gpu/src/detile_ranges.rs"] mod detile_ranges;'
-          rustc --edition 2021 -O --test test_ranges.rs -o test_ranges.exe
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          .\test_ranges.exe --nocapture --test-threads=1
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Set-Location launcher
-          pnpm install --frozen-lockfile
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          npm test
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Build and verify Windows release
-        working-directory: Kinetix
-        run: .\scripts\build-release.ps1 -KinetixSnapshot
-      - name: Collect exact release folder
-        run: |
-          $zips = @(Get-ChildItem Kinetix/dist -Recurse -Filter Kinetix-Windows-x64.zip)
-          if ($zips.Count -ne 1) { throw 'Expected one verified Kinetix package' }
-          New-Item -ItemType Directory -Path packages | Out-Null
-          foreach ($item in 'Kinetix-v1.12-Setup.exe','Kinetix-Windows-x64.zip','SHA256SUMS.txt') {
-            Copy-Item -LiteralPath (Join-Path $zips[0].DirectoryName $item) -Destination packages -ErrorAction Stop
-          }
-          Expand-Archive -LiteralPath $zips[0].FullName -DestinationPath player
-          foreach ($name in 'Kinetix.exe','KinetixCore.exe','START-HERE.txt','shader-replace') {
-            if (!(Test-Path -LiteralPath "player/$name")) { throw "Missing $name" }
-          }
-          @'
-          import hashlib, pathlib
-          root = pathlib.Path("player/shader-replace")
-          files = sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
-          assert len(files) == 183 and "nvidia-od/191ecaed66eea3b1.compute.dxil" in files
-          digest = hashlib.sha256()
-          for name in files:
-              digest.update(name.encode() + bytes(1) + hashlib.sha256((root / name).read_bytes()).digest())
-          assert digest.hexdigest().encode() in pathlib.Path("player/Kinetix.exe").read_bytes(), "Pack mismatch"
-          print("Verified installed shader pack", len(files), digest.hexdigest())
-          '@ | python -
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          .\player\KinetixCore.exe --version
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          repository: skuza-oss/vodka
+          ref: da4549a766325faecbd58d7c0b830b1614d2b44b
+          path: Kinetix
+          persist-credentials: false
+      - run: git -C Kinetix archive --format=zip -o ../upstream.zip HEAD
       - uses: actions/upload-artifact@v4
         with:
-          name: Kinetix-v1.12-install
-          path: packages/
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Kinetix-Windows-x64
-          path: player/
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Kinetix-corresponding-source
-          path: Kinetix-fixed-source.zip
-          if-no-files-found: error
-
+          name: pinned-upstream
+          path: upstream.zip
