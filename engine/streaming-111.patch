@@ -1,0 +1,340 @@
+diff --git a/.github/workflows/kinetix.yml b/.github/workflows/kinetix.yml
+index 312fe4e..5326712 100644
+--- a/.github/workflows/kinetix.yml
++++ b/.github/workflows/kinetix.yml
+@@ -35,7 +35,7 @@ jobs:
+           $zips = @(Get-ChildItem dist -Recurse -Filter Kinetix-Windows-x64.zip)
+           if ($zips.Count -ne 1) { throw 'Expected one verified Kinetix package' }
+           New-Item -ItemType Directory -Path packages | Out-Null
+-          foreach ($item in 'Kinetix-v1.10-Setup.exe','Kinetix-Windows-x64.zip','SHA256SUMS.txt') {
++          foreach ($item in 'Kinetix-v1.11-Setup.exe','Kinetix-Windows-x64.zip','SHA256SUMS.txt') {
+             Copy-Item -LiteralPath (Join-Path $zips[0].DirectoryName $item) -Destination packages -ErrorAction Stop
+           }
+           Expand-Archive -LiteralPath $zips[0].FullName -DestinationPath player
+@@ -46,7 +46,7 @@ jobs:
+           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+       - uses: actions/upload-artifact@v4
+         with:
+-          name: Kinetix-v1.10-install
++          name: Kinetix-v1.11-install
+           path: packages/
+           if-no-files-found: error
+       - uses: actions/upload-artifact@v4
+diff --git a/START-HERE.txt b/START-HERE.txt
+index 34a3324..c342e2e 100644
+--- a/START-HERE.txt
++++ b/START-HERE.txt
+@@ -1,13 +1,13 @@
+-KINETIX  /  Windows x64  /  v1.10 (VODKA 0.7.7)
++KINETIX  /  Windows x64  /  v1.11 (VODKA 0.7.7)
+ 
+ WINDOWS INSTALLATION
+-Use Kinetix-v1.10-Setup.exe from a completed Windows build. It installs
++Use Kinetix-v1.11-Setup.exe from a completed Windows build. It installs
+ under your Windows account. Launch Kinetix from the Start menu and go to
+ step 3. To use the portable ZIP instead, start with step 1.
+ 
+ FIRST RUN
+ 1. Plug in your laptop. Extract the ENTIRE player ZIP to a new writable folder
+-   on a local SSD, for example C:\Games\Kinetix-v1.10. Keep your old folder.
++   on a local SSD, for example C:\Games\Kinetix-v1.11. Keep your old folder.
+    Keep KinetixCore.exe, the DLLs and shader-replace beside Kinetix.exe.
+ 2. Double-click Kinetix.exe. No compiler is required. Windows x64, WebView2,
+    compatible D3D12 hardware and drivers are required. The game and proprietary
+diff --git a/crates/larp-gpu/src/detile_gpu.rs b/crates/larp-gpu/src/detile_gpu.rs
+index 56adfb2..5bfd779 100644
+--- a/crates/larp-gpu/src/detile_gpu.rs
++++ b/crates/larp-gpu/src/detile_gpu.rs
+@@ -396,6 +396,9 @@ fn batch_enabled() -> bool {
+     *ON.get_or_init(|| batch_setting(std::env::var("VODKA_BATCH_DETILE").ok().as_deref()))
+ }
+ 
++#[path = "detile_ranges.rs"]
++mod detile_ranges;
++
+ enum Command<'a, O, D> {
+     Transition(&'a [&'a D], D3D12_RESOURCE_STATES, D3D12_RESOURCE_STATES),
+     BindPass,
+@@ -434,11 +437,7 @@ fn schedule_wave<'a, O, D: 'a>(
+             }
+             return;
+         }
+-        spans.sort_unstable();
+-        if spans
+-            .windows(2)
+-            .all(|w| w[0].0 != w[1].0 || w[0].2 <= w[1].1)
+-        {
++        if detile_ranges::independent(&mut spans) {
+             emit(Transition(&arenas, common, uav));
+             emit(BindPass);
+             for d in ops.iter().filter_map(&detile) {
+diff --git a/crates/larp-gpu/src/detile_ranges.rs b/crates/larp-gpu/src/detile_ranges.rs
+new file mode 100644
+index 0000000..cbfb723
+--- /dev/null
++++ b/crates/larp-gpu/src/detile_ranges.rs
+@@ -0,0 +1,80 @@
++// Upload spans are (arena, start, exclusive end). When producers submit in
++// allocation order, checking adjacent spans is enough. Interleaved arenas
++// and reversed allocations still use the full sorted overlap check.
++pub(super) fn independent(spans: &mut [(usize, u64, u64)]) -> bool {
++    if spans.windows(2).all(|w| {
++        w[0].0 < w[1].0 || (w[0].0 == w[1].0 && w[0].2 <= w[1].1)
++    }) {
++        return true;
++    }
++    spans.sort_unstable();
++    spans.windows(2).all(|w| w[0].0 != w[1].0 || w[0].2 <= w[1].1)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::independent;
++
++    #[test]
++    fn agrees_with_pairwise_overlap_for_all_three_span_orders() {
++        let mut cases = Vec::new();
++        for arena in 0..3 {
++            for start in 0..4 {
++                for size in 1..=3 {
++                    cases.push((arena, start, start + size));
++                }
++            }
++        }
++        for &a in &cases {
++            for &b in &cases {
++                for &c in &cases {
++                    let input = [a, b, c];
++                    let expected = input.iter().enumerate().all(|(i, x)| {
++                        input[..i].iter().all(|y| x.0 != y.0 || x.2 <= y.1 || y.2 <= x.1)
++                    });
++                    let mut spans = input;
++                    assert_eq!(independent(&mut spans), expected, "{input:?}");
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn empty_single_and_touching_ranges_can_batch() {
++        assert!(independent(&mut []));
++        assert!(independent(&mut [(1, 0, 512)]));
++        assert!(independent(&mut [(1, 0, 512), (1, 512, 1024), (2, 0, 512)]));
++        assert!(!independent(&mut [(1, 0, 512), (2, 512, 1024), (1, 0, 512)]));
++    }
++}
++
++// Report medians without treating noisy shared-runner timings as a correctness test.
++#[cfg(test)]
++#[test]
++fn ordered_range_cost() {
++    use std::hint::black_box;
++    use std::time::Instant;
++    let mut spans: Vec<_> = (0..512_u64).map(|n| (1_usize, n*512, (n+1)*512)).collect();
++    let mut old = Vec::new();
++    let mut new = Vec::new();
++    for round in 0..11 {
++        for fast in [round % 2 == 0, round % 2 != 0] {
++            let start = Instant::now();
++            for _ in 0..10000 {
++                let s = black_box(spans.as_mut_slice());
++                let result = if fast {
++                    independent(s)
++                } else {
++                    s.sort_unstable();
++                    s.windows(2).all(|w| w[0].0 != w[1].0 || w[0].2 <= w[1].1)
++                };
++                assert!(black_box(result));
++            }
++            let elapsed = start.elapsed().as_nanos() / 10000;
++            if fast { new.push(elapsed); } else { old.push(elapsed); }
++        }
++    }
++    old.sort_unstable();
++    new.sort_unstable();
++    println!("Ordered 512-span median: baseline {} ns, candidate {} ns", old[5], new[5]);
++}
+diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
+index 9371e42..e1d22f3 100644
+--- a/crates/larp-gpu/src/host.rs
++++ b/crates/larp-gpu/src/host.rs
+@@ -10598,11 +10598,12 @@ impl Host {
+                 let mut barriers = Vec::new();
+                 let mut wave_state: Vec<Option<D3D12_RESOURCE_STATES>> = vec![None; seen.len()];
+                 let mut wave_touched: Vec<usize> = Vec::new();
+-                let mut wave_ops: Vec<ResolvedOp> = Vec::new();
++                // Each wave is a contiguous range. Borrow it instead of copying all resolved ops.
++                let mut wave_start = 0;
+                 let flush_wave = |seen: &mut [Seen],
+                                   wave_state: &mut [Option<D3D12_RESOURCE_STATES>],
+                                   wave_touched: &mut Vec<usize>,
+-                                  wave_ops: &mut Vec<ResolvedOp>,
++                                  wave_ops: &[ResolvedOp],
+                                   barriers: &mut Vec<D3D12_RESOURCE_BARRIER>| {
+                     if wave_ops.is_empty() {
+                         return;
+@@ -10672,26 +10673,26 @@ impl Host {
+                             }
+                         }
+                     });
+-                    wave_ops.clear();
+                 };
+-                for rop in resolved {
++                for (at, &rop) in resolved.iter().enumerate() {
+                     match rop {
+                         ResolvedOp::Upload { into, .. } | ResolvedOp::GpuUpload { into, .. } => {
+                             if wave_state[into].is_some_and(|s| s != D3D12_RESOURCE_STATE_COPY_DEST) {
+-                                flush_wave(&mut seen, &mut wave_state, &mut wave_touched, &mut wave_ops, &mut barriers);
++                                flush_wave(&mut seen, &mut wave_state, &mut wave_touched, &resolved[wave_start..at], &mut barriers);
++                                wave_start = at;
+                             }
+                             if wave_state[into].is_none() {
+                                 wave_state[into] = Some(D3D12_RESOURCE_STATE_COPY_DEST);
+                                 wave_touched.push(into);
+                             }
+-                            wave_ops.push(rop);
+                         }
+-                        ResolvedOp::Copy { op_idx, from, into } => {
++                        ResolvedOp::Copy { from, into, .. } => {
+                             let conflict = from == into
+                                 || wave_state[from].is_some_and(|s| s != D3D12_RESOURCE_STATE_COPY_SOURCE)
+                                 || wave_state[into].is_some_and(|s| s != D3D12_RESOURCE_STATE_COPY_DEST);
+                             if conflict {
+-                                flush_wave(&mut seen, &mut wave_state, &mut wave_touched, &mut wave_ops, &mut barriers);
++                                flush_wave(&mut seen, &mut wave_state, &mut wave_touched, &resolved[wave_start..at], &mut barriers);
++                                wave_start = at;
+                             }
+                             if from != into {
+                                 if wave_state[from].is_none() {
+@@ -10703,11 +10704,10 @@ impl Host {
+                                     wave_touched.push(into);
+                                 }
+                             }
+-                            wave_ops.push(ResolvedOp::Copy { op_idx, from, into });
+                         }
+                     }
+                 }
+-                flush_wave(&mut seen, &mut wave_state, &mut wave_touched, &mut wave_ops, &mut barriers);
++                flush_wave(&mut seen, &mut wave_state, &mut wave_touched, &resolved[wave_start..], &mut barriers);
+                 for i in 0..seen.len() {
+                     let rest = seen[i].hosted.rest();
+                     move_to(&mut seen, i, rest, &mut barriers);
+@@ -10768,7 +10768,7 @@ impl Host {
+             retire(hold);
+         }
+         drop(seen);
+-        drop(ops);
++        crate::mips::recycle_ops(ops);
+         drop(shows);
+         let slots = crate::texevents::slots_showing_batch(&handles);
+         crate::mips::remade(slots.len() as u64);
+diff --git a/crates/larp-gpu/src/mips.rs b/crates/larp-gpu/src/mips.rs
+index e3a0d32..5bd3fd7 100644
+--- a/crates/larp-gpu/src/mips.rs
++++ b/crates/larp-gpu/src/mips.rs
+@@ -693,6 +693,7 @@ unsafe impl Send for Op {}
+ 
+ struct Operations {
+     ops: Vec<Op>,
++    spare: Vec<Op>,
+     // Parallel to just the loaded Shows, in the same critical section.
+     // The host passes only handles back to sent(). Never reconstruct the
+     // submitted destination from a possibly newer Record::shown.
+@@ -715,6 +716,7 @@ impl Operations {
+ 
+ static OPS: Mutex<Operations> = Mutex::new(Operations {
+     ops: Vec::new(),
++    spare: Vec::new(),
+     loaded: VecDeque::new(),
+     queued: 0,
+ });
+@@ -734,7 +736,23 @@ fn queue(ops: impl IntoIterator<Item = Op>) {
+ pub(crate) fn take() -> Vec<Op> {
+     let mut q = OPS.lock().unwrap_or_else(|e| e.into_inner());
+     TAKEN.store(q.queued, Relaxed);
+-    std::mem::take(&mut q.ops)
++    if q.ops.is_empty() { return Vec::new(); }
++    let spare = std::mem::take(&mut q.spare);
++    std::mem::replace(&mut q.ops, spare)
++}
++
++// Reuse the vector only. Release texture and upload references before taking
++// the producer lock. A busy producer never waits for a returned allocation.
++pub(crate) fn recycle_ops(mut ops: Vec<Op>) {
++    if ops.capacity() > 4096 { return; }
++    ops.clear();
++    if let Ok(mut q) = OPS.try_lock() {
++        if q.ops.is_empty() && q.ops.capacity() < ops.capacity() {
++            std::mem::swap(&mut q.ops, &mut ops);
++        } else if q.spare.capacity() < ops.capacity() {
++            std::mem::swap(&mut q.spare, &mut ops);
++        }
++    }
+ }
+ 
+ /// The record of `handle`, or the premise its use breaks: not of a
+@@ -1446,16 +1464,16 @@ pub fn landed(into: Destination, ok: bool) {
+ /// so the helpers work from the back. Hosted::texture uses a OnceLock.
+ /// The drain still resolves every reference and owns the command order.
+ /// Adapted from larpcity/larp#5698, including VODKA's GPU detile ops.
+-pub(crate) fn prepare_burst(ops: &[Op]) {
++pub(crate) fn prepare_burst<'a>(ops: &'a [Op]) {
+     const MIN_BATCH: usize = 64;
+     if ops.len() < MIN_BATCH {
+         return;
+     }
+     let mut seen = crate::host::FastSet::default();
+     let mut pending = Vec::new();
+-    let mut note = |h: &Arc<Hosted>| {
++    let mut note = |h: &'a Arc<Hosted>| {
+         if h.made().is_none() && !h.unmade() && seen.insert(Arc::as_ptr(h) as usize) {
+-            pending.push(h.clone());
++            pending.push(h);
+         }
+     };
+     for op in ops.iter().rev() {
+@@ -1495,7 +1513,8 @@ pub(crate) fn prepare_burst(ops: &[Op]) {
+     let helpers = &helpers[..count];
+     let share = pending.len().div_ceil(helpers.len() + 1);
+     for (helper, chunk) in helpers.iter().zip(pending.chunks(share)) {
+-        let _ = helper.give(chunk.to_vec());
++        // Only references crossing a thread boundary need an owning clone.
++        let _ = helper.give(chunk.iter().map(|h| Arc::clone(*h)).collect());
+     }
+ }
+ 
+diff --git a/launcher/src/updates.ts b/launcher/src/updates.ts
+index 1b56095..bffa318 100644
+--- a/launcher/src/updates.ts
++++ b/launcher/src/updates.ts
+@@ -33,7 +33,7 @@ function releaseSummary(info: UpdateInfo): string {
+ 
+ function updateMenu(): string {
+   if (state.boot.platform?.archive === 'Kinetix-Windows-x64.zip') {
+-    return `<div class="kinetix-version">Kinetix · v1.10</div>`
++    return `<div class="kinetix-version">Kinetix · v1.11</div>`
+   }
+   return `<button type="button" class="rail-update-btn" id="rail-update-btn" popovertarget="update-menu"
+       aria-label="${tx('Kinetix version')}"></button>
+diff --git a/scripts/build-release.ps1 b/scripts/build-release.ps1
+index 540eef6..52ff2d8 100644
+--- a/scripts/build-release.ps1
++++ b/scripts/build-release.ps1
+@@ -380,7 +380,7 @@ foreach ($source in $sources) {
+ 
+ $package = 'Kinetix-Windows-x64'
+ $zipName = "$package.zip"
+-$setupName = 'Kinetix-v1.10-Setup.exe'
++$setupName = 'Kinetix-v1.11-Setup.exe'
+ $linuxName = 'vodka-linux-x86_64.tar.gz'
+ $dist = Join-Path $repo 'dist'
+ $dist = Join-Path $dist $buildId
+@@ -513,7 +513,7 @@ try {
+         }
+         Set-Content -LiteralPath $uninstallFiles -Value $deletes -Encoding ascii
+         Invoke-Build $repo @{} {
+-            & $makensis /V2 "/DVERSION=1.10" "/DPAYLOAD=$payload" "/DICON=$icon" "/DOUTFILE=$setup" "/DUNINSTALL_FILES=$uninstallFiles" $nsi
++            & $makensis /V2 "/DVERSION=1.11" "/DPAYLOAD=$payload" "/DICON=$icon" "/DOUTFILE=$setup" "/DUNINSTALL_FILES=$uninstallFiles" $nsi
+         }
+         if (-not (Test-Path -LiteralPath $setup -PathType Leaf) -or (Get-Item -LiteralPath $setup).Length -lt 1MB) {
+             throw "NSIS installer '$setup' is missing or unexpectedly small."
