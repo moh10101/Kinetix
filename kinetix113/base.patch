@@ -153,6 +153,19 @@ index dc2e0c4..09e8e42 100644
              check_path,
              first_run::inspect_game_dir,
              save_config,
+diff --git a/launcher/src-tauri/src/pcsetup.rs b/launcher/src-tauri/src/pcsetup.rs
+index 9636edc..9fea9e6 100644
+--- a/launcher/src-tauri/src/pcsetup.rs
++++ b/launcher/src-tauri/src/pcsetup.rs
+@@ -34,7 +34,7 @@ pub(crate) const SHADOW_OD: &str = "nvidia-od/191ecaed66eea3b1.compute.dxil";
+ // Pin one digest over the sorted release manifest (name, NUL, binary SHA-256), including
+ // the guarded variant. Regenerate with bundled_shader_fingerprint when shipping changed
+ // replacements. Launcher-only builds never read Cargo's DXC outputs.
+-const SHADER_PACK_SHA256: &str = "07c01fdb1554eda6d3cd1116d094bc9f6fa619722bcd6c1bfff40d2850d57ebf";
++const SHADER_PACK_SHA256: &str = "a7bf83d78e3401f0bcdf73e1e8495a4c6999fb7a11979f65966ebb2c4fde5b22";
+ 
+ fn shader_fingerprint(dir: &Path, names: &[&str]) -> Result<String> {
+     shader_fingerprint_with(dir, names, |_| None)
 diff --git a/launcher/src-tauri/src/platform/windows/hardware.rs b/launcher/src-tauri/src/platform/windows/hardware.rs
 index 9691497..a2cdb7f 100644
 --- a/launcher/src-tauri/src/platform/windows/hardware.rs
