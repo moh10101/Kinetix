@@ -1,0 +1,1089 @@
+diff --git a/crates/larp-game/src/settings.rs b/crates/larp-game/src/settings.rs
+index 75664af..e2456ae 100644
+--- a/crates/larp-game/src/settings.rs
++++ b/crates/larp-game/src/settings.rs
+@@ -581,7 +581,7 @@ pub const SETTINGS: &[Setting] = &[
+         // target interval and the game timer's least step from it at
+         // every apply.
+         target: field(0x660, Kind::U32),
+-        choices: &[c("20", 20.0), c("30", 30.0), c("40", 40.0), c("60", 60.0), c("120", 120.0)],
++        choices: &[c("20", 20.0), c("30", 30.0), c("40", 40.0), c("60", 60.0), c("120", 120.0), c("1000", 1000.0)],
+         when: When::Now,
+         env: Some("LARP_FRAME_RATE"),
+     },
+@@ -1117,7 +1117,7 @@ mod tests {
+         assert_eq!(def.target, Target::Field { at: 0x660, kind: Kind::U32 });
+         assert_eq!(def.env, Some("LARP_FRAME_RATE"));
+         let caps: Vec<_> = def.choices.iter().map(|c| (c.text, c.value)).collect();
+-        assert_eq!(caps, [("20", 20.0), ("30", 30.0), ("40", 40.0), ("60", 60.0), ("120", 120.0)]);
++        assert_eq!(caps, [("20", 20.0), ("30", 30.0), ("40", 40.0), ("60", 60.0), ("120", 120.0), ("1000", 1000.0)]);
+         for c in def.choices {
+             assert_eq!(c.text.parse::<f64>().unwrap(), c.value);
+             assert_eq!(c.value.fract(), 0.0);
+diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
+index 9b57c63..0c9678b 100644
+--- a/crates/larp-gpu/src/host.rs
++++ b/crates/larp-gpu/src/host.rs
+@@ -2727,6 +2727,15 @@ fn select_device(usage: HostUse) -> Result<SelectedDevice, DeviceFailure> {
+     }
+ 
+     let mut last_error = None;
++    if let Ok(requested) = std::env::var("KINETIX_GPU_LUID") {
++        adapters.retain(|(_, desc)| adapter_luid(desc) == requested);
++        if adapters.is_empty() {
++            tracing::error!("Selected GPU unavailable. Choose Auto in Kinetix System.");
++            return Err(windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, "Selected GPU unavailable").into());
++        }
++        tracing::info!(luid = %requested, "Kinetix manual GPU selection");
++    }
++
+     let usable = adapters.into_iter().filter_map(|(adapter, desc)| {
+         match checked_device(&adapter, desc.VendorId, usage) {
+             Ok((device, integrated)) => Some(((device, adapter, desc), integrated)),
+diff --git a/crates/larp-gpu/src/kinetix_schedule.rs b/crates/larp-gpu/src/kinetix_schedule.rs
+new file mode 100644
+index 0000000..6ef81be
+--- /dev/null
++++ b/crates/larp-gpu/src/kinetix_schedule.rs
+@@ -0,0 +1,89 @@
++//! Scheduling only. No graphics settings, resource contents or presentation limits.
++use std::collections::VecDeque;
++
++/// Prefer resources already referenced by the game. Limit scanning and
++/// shifting under the queue lock. Force FIFO after three bypasses.
++pub(crate) fn pop<T, M>(
++    jobs: &mut VecDeque<(T, M)>,
++    bypasses: &mut u8,
++    needed: Option<fn(&T) -> bool>,
++) -> Option<T> {
++    if jobs.len() > 1 && *bypasses < 3
++        && let Some(urgent) = needed
++        && let Some(i) = jobs.iter().take(16).position(|(job, _)| urgent(job))
++        && i != 0
++    {
++        *bypasses += 1;
++        return jobs.remove(i).map(|(job, _)| job);
++    }
++    *bypasses = 0;
++    jobs.pop_front().map(|(job, _)| job)
++}
++
++#[derive(Default)]
++pub(crate) struct Pressure {
++    slow: u8,
++    good: u8,
++    active: bool,
++}
++
++impl Pressure {
++    /// Called on the existing half-second advisor thread using title presents.
++    /// Ignore isolated short dips, react promptly below 30, and avoid
++    /// oscillation by requiring three seconds of margin before expanding.
++    pub(crate) fn update(&mut self, fps: Option<f32>) -> bool {
++        let Some(rate) = fps.filter(|v| v.is_finite() && *v > 0.0) else {
++            *self = Self::default();
++            return false;
++        };
++        self.slow = if rate < 40.0 { self.slow.saturating_add(1) } else { 0 };
++        self.good = if rate >= 44.0 { self.good.saturating_add(1) } else { 0 };
++        if rate < 30.0 || self.slow >= 2 { self.active = true; }
++        if self.good >= 6 { self.active = false; }
++        self.active
++    }
++}
++
++pub(crate) fn preload_workers(normal: usize, bulk: bool, pressure: bool) -> usize {
++    if pressure && !bulk { 1 } else { normal }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn urgent_first_without_starving_old_work() {
++        let mut q: VecDeque<_> = (0..8).map(|n| (n, ())).collect();
++        let mut skips = 0;
++        let drained: Vec<_> = std::iter::from_fn(|| pop(&mut q, &mut skips, Some(|i| *i > 0))).collect();
++        assert_eq!(drained, [1,2,3,0,4,5,6,7]);
++    }
++    #[test]
++    fn bounded_search_and_regular_fifo() {
++        let mut q: VecDeque<_> = (0..32).map(|n| (n, ())).collect();
++        let mut skips = 0;
++        assert_eq!(pop(&mut q,&mut skips,Some(|i| *i == 16)), Some(0));
++        assert_eq!(pop(&mut q,&mut skips,None), Some(1));
++        assert_eq!(pop(&mut q,&mut skips,Some(|i| *i == 16)), Some(16));
++        assert_eq!(q.len(), 29);
++    }
++    #[test]
++    fn slow_driving_and_recovery() {
++        let mut p = Pressure::default();
++        assert!(!p.update(Some(39.0)));
++        assert!(!p.update(Some(40.0)));
++        assert!(p.update(Some(29.0)));
++        for _ in 0..5 { assert!(p.update(Some(48.0))); }
++        assert!(p.update(Some(42.0)));
++        for _ in 0..5 { assert!(p.update(Some(45.0))); }
++        assert!(!p.update(Some(45.0)));
++        assert!(!p.update(Some(34.0)));
++        assert!(p.update(Some(34.0)));
++        assert!(!p.update(None));
++        for cap in 1..=4 {
++            assert_eq!(preload_workers(cap,true,true),cap);
++            assert_eq!(preload_workers(cap,false,false),cap);
++            assert_eq!(preload_workers(cap,false,true),1);
++        }
++    }
++}
+diff --git a/crates/larp-gpu/src/kinetix_staging.rs b/crates/larp-gpu/src/kinetix_staging.rs
+new file mode 100644
+index 0000000..b324e87
+--- /dev/null
++++ b/crates/larp-gpu/src/kinetix_staging.rs
+@@ -0,0 +1,58 @@
++//! Short-lived per-loader reuse of a saturated texture staging limit.
++//! Cache only when *both* headrooms are at least twice the saturation point.
++use std::cell::Cell;
++use std::time::{Duration, Instant};
++
++const MAX: u64 = 256 << 20;
++const REUSE: Duration = Duration::from_millis(2);
++
++thread_local! {
++    static LAST_FULL: Cell<Option<Instant>> = const { Cell::new(None) };
++}
++
++pub(super) fn limit(probe: impl FnOnce() -> Option<(u64, u64)>) -> usize {
++    LAST_FULL.with(|last| sample(last, Instant::now(), probe))
++}
++
++fn sample(last: &Cell<Option<Instant>>, now: Instant, probe: impl FnOnce() -> Option<(u64,u64)>) -> usize {
++    if last.get().is_some_and(|t| now.saturating_duration_since(t) < REUSE) {
++        return MAX as usize;
++    }
++    let available = probe().map_or(0, |(commit, ram)| commit.min(ram));
++    last.set((available >= 16 * MAX).then_some(now));
++    (available / 8).min(MAX) as usize
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn burst_then_pressure() {
++        let last = Cell::new(None);
++        let start = Instant::now();
++        let mut probes = 0;
++        for i in 0..2000 {
++            let result = sample(&last, start + Duration::from_micros(i), || {
++                probes += 1;
++                Some((16 * MAX, 32 * MAX))
++            });
++            assert_eq!(result, MAX as usize);
++        }
++        assert_eq!(probes, 1);
++        let t = start + REUSE;
++        for (commit, ram) in [(MAX, 32 * MAX), (32 * MAX, MAX), (0, MAX)] {
++            assert_eq!(sample(&last, t, || Some((commit, ram))), (commit.min(ram)/8) as usize);
++        }
++        assert_eq!(sample(&last, t, || None), 0);
++    }
++
++    #[test]
++    fn only_cache_abundant_memory() {
++        let last = Cell::new(None);
++        for p in [None, Some((0,0)), Some((16*MAX-1,32*MAX)), Some((32*MAX,16*MAX-1))] {
++            sample(&last, Instant::now(), || p);
++            assert!(last.get().is_none());
++        }
++        assert_eq!(limit(|| None), 0);
++    }
++}
+diff --git a/crates/larp-gpu/src/lib.rs b/crates/larp-gpu/src/lib.rs
+index 460a157..60e1b80 100644
+--- a/crates/larp-gpu/src/lib.rs
++++ b/crates/larp-gpu/src/lib.rs
+@@ -44,6 +44,7 @@ mod passes;
+ pub mod pager;
+ pub mod pieces;
+ /// Streamed mip levels on the card, under handles (in the title's memory's place).
++mod kinetix_schedule;
+ pub mod mips;
+ mod detile_gpu;
+ mod bufobj;
+diff --git a/crates/larp-gpu/src/mips.rs b/crates/larp-gpu/src/mips.rs
+index 7abbd66..6e62efa 100644
+--- a/crates/larp-gpu/src/mips.rs
++++ b/crates/larp-gpu/src/mips.rs
+@@ -1714,12 +1714,14 @@ pub(crate) fn pool_workers(logical: usize) -> usize {
+ }
+ 
+ struct WorkQueue<T> {
++    urgent: Option<fn(&T) -> bool>,
+     capacity: usize,
+     state: Mutex<QueueState<T>>,
+     ready: Condvar,
+ }
+ 
+ struct QueueState<T> {
++    bypasses: u8,
+     jobs: VecDeque<(T, crate::list::DetileQueued)>,
+     closed: bool,
+ }
+@@ -1728,7 +1730,8 @@ impl<T> WorkQueue<T> {
+     fn new(capacity: usize) -> Self {
+         Self {
+             capacity,
+-            state: Mutex::new(QueueState { jobs: VecDeque::new(), closed: false }),
++            urgent: None,
++            state: Mutex::new(QueueState { jobs: VecDeque::new(), closed: false, bypasses: 0 }),
+             ready: Condvar::new(),
+         }
+     }
+@@ -1753,7 +1756,8 @@ impl<T> WorkQueue<T> {
+         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+         let mut state = self.ready.wait_while(state, |s| s.jobs.is_empty() && !s.closed)
+             .unwrap_or_else(|e| e.into_inner());
+-        state.jobs.pop_front().map(|(job, _)| job)
++        let QueueState { jobs, bypasses, .. } = &mut *state;
++        crate::kinetix_schedule::pop(jobs, bypasses, self.urgent)
+     }
+ 
+     fn close(&self) {
+@@ -1776,8 +1780,14 @@ impl<T> Drop for Workers<T> {
+ 
+ impl<T: Send + 'static> Workers<T> {
+     fn start(name: &'static str, capacity: usize, work: fn(T)) -> Option<Self> {
++        Self::start_with_priority(name, capacity, work, None)
++    }
++
++    fn start_with_priority(name: &'static str, capacity: usize, work: fn(T), urgent: Option<fn(&T) -> bool>) -> Option<Self> {
+         let logical = std::thread::available_parallelism().map_or(1, |n| n.get());
+-        let queue = Arc::new(WorkQueue::new(capacity));
++        let mut queue = WorkQueue::new(capacity);
++        queue.urgent = urgent;
++        let queue = Arc::new(queue);
+         let mut started = false;
+         for i in 0..pool_workers(logical) {
+             let jobs = queue.clone();
+@@ -3436,17 +3446,13 @@ fn insert_loaded(m: &mut Mips, r: Record, detile: Option<LoadedDetile>, upload:
+     (handle, None)
+ }
+ 
+-/// Staged snapshots may use at most an eighth of the measured free RAM
+-/// or commit headroom, whichever is lower, up to 256 MiB.
+-const STAGED_MAX: u64 = 256 << 20;
++#[path = "kinetix_staging.rs"]
++mod kinetix_staging;
++
+ static STAGED: AtomicUsize = AtomicUsize::new(0);
+ 
+ fn staged_cap() -> usize {
+-    crate::host::available_physical_ram()
+-        .into_iter()
+-        .chain(crate::host::available_commit_headroom())
+-        .min()
+-        .map_or(0, |free| (free / 8).min(STAGED_MAX) as usize)
++    kinetix_staging::limit(crate::pipeline::avail_memory_headroom)
+ }
+ 
+ struct Snapshot(Vec<u8>);
+@@ -3577,7 +3583,8 @@ fn send_loaded_detile(job: Arc<LoadedJob>) -> Result<(), Arc<LoadedJob>> {
+     // returns the original snapshot and Landing for immediate inline work.
+     static WORKERS: OnceLock<Option<Workers<Arc<LoadedJob>>>> = OnceLock::new();
+     let workers = WORKERS.get_or_init(|| {
+-        Workers::start("larp-detile", EARLY_MOST as usize, |job: Arc<LoadedJob>| job.run())
++        Workers::start_with_priority("larp-detile", EARLY_MOST as usize,
++            |job: Arc<LoadedJob>| job.run(), Some(|job| job.landing.needed.load(Relaxed)))
+     });
+     match workers {
+         Some(workers) => workers.queue.try_push(job).map_err(|(_, job)| job),
+diff --git a/crates/larp-gpu/src/overlay/advisor.rs b/crates/larp-gpu/src/overlay/advisor.rs
+index 02adeee..e94fac8 100644
+--- a/crates/larp-gpu/src/overlay/advisor.rs
++++ b/crates/larp-gpu/src/overlay/advisor.rs
+@@ -94,7 +94,7 @@ const CAP_IMPAIRED: f32 = 0.90;
+ pub const UNCAPPED_IMPAIRED: f32 = 45.0;
+ /// The highest cap F10's `Frame rate limit` offers (`larp_game` settings'
+ /// `frame_rate` choices): at it, raising the cap is no advice.
+-pub const HIGHEST_CAP: u32 = 120;
++pub const HIGHEST_CAP: u32 = 1000;
+ 
+ /// `perf_alerts`: when the advisor shows anything outside F9 and F10.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+@@ -145,7 +145,8 @@ static FRAME_CAP: AtomicU32 = AtomicU32::new(0);
+ /// The frame cap the title runs at (`frame_rate`, the layer's or the
+ /// title's own); `None` or 0 for none.
+ pub fn note_frame_cap(fps: Option<u32>) {
+-    FRAME_CAP.store(fps.unwrap_or(0), Ordering::Relaxed);
++    // Use the uncapped performance thresholds for the 1000 FPS profile.
++    FRAME_CAP.store(fps.filter(|&v| v != HIGHEST_CAP).unwrap_or(0), Ordering::Relaxed);
+ }
+ 
+ /// The title's frames that reached the host's present.
+@@ -935,6 +936,7 @@ pub(crate) fn start() {
+ }
+ 
+ fn run() {
++    let mut pressure = crate::kinetix_schedule::Pressure::default();
+     let mut last = (Instant::now(), FRAMES.load(Ordering::Relaxed));
+     let stamped = std::sync::OnceLock::new();
+     loop {
+@@ -944,6 +946,9 @@ fn run() {
+         let presented = frames.saturating_sub(last.1);
+         let seconds = now.duration_since(last.0).as_secs_f32();
+         last = (now, frames);
++        let rate = (seconds > 0.0 && presented > 0 && crate::world_drawn_for().is_some()
++            && !crate::pipeline::startup_active()).then(|| presented as f32 / seconds);
++        crate::pipeline::set_frame_pressure(pressure.update(rate));
+         let result = std::panic::catch_unwind(|| {
+             if presented == 0 {
+                 // Nothing presented: nothing to draw on, nothing queried.
+@@ -1717,7 +1722,7 @@ mod tests {
+         }
+         let cap_tip = |cap| Diagnosis::FrameCap { cap }.limiter().unwrap().tip.unwrap();
+         assert_eq!(cap_tip(60), "Raise the frame rate limit in F10");
+-        for cap in [HIGHEST_CAP, 240] {
++        for cap in [HIGHEST_CAP, HIGHEST_CAP + 1] {
+             assert!(!cap_tip(cap).starts_with("Raise"));
+         }
+     }
+diff --git a/crates/larp-gpu/src/overlay/perf.rs b/crates/larp-gpu/src/overlay/perf.rs
+index 455a8e4..b82e21d 100644
+--- a/crates/larp-gpu/src/overlay/perf.rs
++++ b/crates/larp-gpu/src/overlay/perf.rs
+@@ -463,7 +463,7 @@ mod sampler {
+                 last: now,
+                 times: VecDeque::with_capacity(GRAPH_MAX + 1),
+                 times_ms: 0.0,
+-                minute: VecDeque::new(),
++                minute: VecDeque::with_capacity(60 * 120 + 1),
+                 minute_ms: 0.0,
+                 refreshed: None,
+                 presents: VecDeque::with_capacity(PRESENT_SAMPLES + 1),
+diff --git a/crates/larp-gpu/src/pipeline.rs b/crates/larp-gpu/src/pipeline.rs
+index 60fac3c..43dfb30 100644
+--- a/crates/larp-gpu/src/pipeline.rs
++++ b/crates/larp-gpu/src/pipeline.rs
+@@ -1414,6 +1414,7 @@ mod created;
+ pub(crate) mod host;
+ pub(crate) mod samplers;
+ mod make;
++pub(crate) use make::set_frame_pressure;
+ mod manifest;
+ 
+ pub use host::compiler_guard::with_offline_shader;
+diff --git a/crates/larp-gpu/src/pipeline/make.rs b/crates/larp-gpu/src/pipeline/make.rs
+index c90c19e..31a7935 100644
+--- a/crates/larp-gpu/src/pipeline/make.rs
++++ b/crates/larp-gpu/src/pipeline/make.rs
+@@ -2979,6 +2979,18 @@ impl Work {
+     }
+ }
+ 
++static FRAME_PRESSURE: AtomicBool = AtomicBool::new(false);
++
++pub(crate) fn set_frame_pressure(active: bool) {
++    if FRAME_PRESSURE.load(Ordering::Relaxed) == active { return; }
++    // Serialize with the wait below so restored capacity cannot miss its wake.
++    let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
++    FRAME_PRESSURE.store(active, Ordering::Relaxed);
++    for work in [Work::Any, Work::Requested, Work::Parked] {
++        work.signal().notify_all();
++    }
++}
++
+ fn set_worker_phase(flag: &AtomicBool, active: bool) {
+     // Reclassify sleepers under the same lock as the eligibility check and wait.
+     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+@@ -3173,7 +3185,11 @@ fn next<'a>(
+                 .unwrap_or_else(|e| e.into_inner()).0;
+             continue;
+         }
+-        let work = Work::for_worker(worker, cap, req_cap, bulk);
++        // Keep the full requested lane and all startup workers. Only
++        // speculative compilations yield to gameplay under pressure.
++        let preload_cap = crate::kinetix_schedule::preload_workers(
++            cap, bulk, FRAME_PRESSURE.load(Ordering::Relaxed));
++        let work = Work::for_worker(worker, preload_cap, req_cap, bulk);
+         // At phase creation HOLD may have cleared. Only workers eligible
+         // to pop a preload can wait here or consume a compute notification.
+         if matches!(work, Work::Any) && crate::drivercache::pressure_check_pending()
+diff --git a/launcher/index.html b/launcher/index.html
+index 60afab7..e78d007 100644
+--- a/launcher/index.html
++++ b/launcher/index.html
+@@ -1,5 +1,5 @@
+ <!doctype html>
+-<html lang="en" data-theme="ember">
++<html data-kinetix="1.17" lang="en" data-theme="ember">
+ <head>
+   <meta charset="UTF-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+diff --git a/launcher/src-tauri/src/config.rs b/launcher/src-tauri/src/config.rs
+index 3fd3e40..cfa4caf 100644
+--- a/launcher/src-tauri/src/config.rs
++++ b/launcher/src-tauri/src/config.rs
+@@ -599,6 +599,13 @@ fn migrate_core_for_build(paths: &mut Paths, beside: Option<&Path>, build: &str)
+         .file_name()
+         .and_then(|n| n.to_str())
+         .is_some_and(|n| n.eq_ignore_ascii_case("larp.exe"));
++    if paths.larp_exe.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("KinetixCore.exe"))
++        && let Some(dir) = beside
++        && replacement(&dir.join("vodka.exe"))
++    {
++        paths.larp_exe = dir.join("vodka.exe");
++        return true;
++    }
+     if is_legacy_name
+         && let Some(parent) = paths.larp_exe.parent()
+     {
+diff --git a/launcher/src-tauri/src/main.rs b/launcher/src-tauri/src/main.rs
+index dc2e0c4..09e8e42 100644
+--- a/launcher/src-tauri/src/main.rs
++++ b/launcher/src-tauri/src/main.rs
+@@ -177,8 +177,28 @@ fn load_when_available(state: &Launcher, waiting: impl FnOnce()) -> Reply<Bootst
+ }
+ 
+ #[tauri::command]
+-async fn hardware_info() -> Reply<hardware::Hardware> {
+-    async_runtime::spawn_blocking(hardware::detect).await.map_err(|e|e.to_string())
++async fn hardware_info() -> Reply<serde_json::Value> {
++    async_runtime::spawn_blocking(|| {
++        let mut info = serde_json::json!(hardware::detect());
++        #[cfg(windows)]
++        { info["gpuChoice"] = platform::gpu_options(); }
++        info
++    }).await.map_err(|e|e.to_string())
++}
++
++#[tauri::command]
++async fn set_gpu(state: State<'_, Launcher>, id: String) -> Reply<()> {
++    #[cfg(windows)]
++    {
++        let state = state.inner().clone();
++        async_runtime::spawn_blocking(move || {
++            let _guards = begin_operation(&state, "Wait for the current operation to finish")?;
++            if state.runner.busy() { return Err("Stop the runner before changing GPUs".to_owned()); }
++            reply(platform::save_gpu(&id))
++        }).await.map_err(|e|e.to_string())?
++    }
++    #[cfg(not(windows))]
++    { let _ = (state, id); Err("Windows only".into()) }
+ }
+ 
+ #[tauri::command]
+@@ -936,6 +956,8 @@ fn finish_close(
+ 
+ fn setup_launcher(app: &AppHandle) -> Result<()> {
+     let base = platform::base_dir(&shortcut::launcher_path(app)?, || Ok(app.path().app_config_dir()?))?;
++    #[cfg(windows)]
++    platform::init_gpu_path(&base);
+     app.manage(Launcher::new(base));
+     instance::enter(app)?;
+     if platform::UPDATES { updater::cleanup_old_launcher(); }
+@@ -1001,6 +1023,7 @@ fn main() {
+             platform::install_compiler_ipc,
+             platform::import_launcher_settings,
+             hardware_info,
++            set_gpu,
+             check_path,
+             first_run::inspect_game_dir,
+             save_config,
+diff --git a/launcher/src-tauri/src/pcsetup.rs b/launcher/src-tauri/src/pcsetup.rs
+index 9636edc..9fea9e6 100644
+--- a/launcher/src-tauri/src/pcsetup.rs
++++ b/launcher/src-tauri/src/pcsetup.rs
+@@ -34,7 +34,7 @@ pub(crate) const SHADOW_OD: &str = "nvidia-od/191ecaed66eea3b1.compute.dxil";
+ // Pin one digest over the sorted release manifest (name, NUL, binary SHA-256), including
+ // the guarded variant. Regenerate with bundled_shader_fingerprint when shipping changed
+ // replacements. Launcher-only builds never read Cargo's DXC outputs.
+-const SHADER_PACK_SHA256: &str = "07c01fdb1554eda6d3cd1116d094bc9f6fa619722bcd6c1bfff40d2850d57ebf";
++const SHADER_PACK_SHA256: &str = "a7bf83d78e3401f0bcdf73e1e8495a4c6999fb7a11979f65966ebb2c4fde5b22";
+ 
+ fn shader_fingerprint(dir: &Path, names: &[&str]) -> Result<String> {
+     shader_fingerprint_with(dir, names, |_| None)
+diff --git a/launcher/src-tauri/src/platform/windows/hardware.rs b/launcher/src-tauri/src/platform/windows/hardware.rs
+index 9691497..a2cdb7f 100644
+--- a/launcher/src-tauri/src/platform/windows/hardware.rs
++++ b/launcher/src-tauri/src/platform/windows/hardware.rs
+@@ -12,6 +12,68 @@ pub(super) struct Adapter {
+ }
+ 
+ // Keep setup, launch and diagnostics in the same DXGI preference order.
++static PREFERENCE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
++
++pub(crate) fn init_gpu_path(base: &std::path::Path) {
++    let _ = PREFERENCE.set(base.join("kinetix-gpu.txt"));
++}
++
++fn preference() -> anyhow::Result<String> {
++    let Some(path) = PREFERENCE.get() else { return Ok(String::new()) };
++    match std::fs::read_to_string(path) {
++        Ok(value) => Ok(value),
++        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
++        Err(e) => Err(e.into()),
++    }
++}
++
++fn luid(card: &Adapter) -> String {
++    format!("{:08x}:{:08x}", card.luid.HighPart as u32, card.luid.LowPart)
++}
++
++// LUIDs can change after a reboot. Only use one in the stored key to
++// disambiguate identical models. Resolve the live LUID again before spawn.
++fn key(cards: &[Adapter], card: &Adapter) -> String {
++    let mut id = format!("{:04x}-{}", card.vendor, card.gpu);
++    if cards.iter().filter(|c| c.vendor == card.vendor && c.gpu == card.gpu).count() > 1 {
++        id.push_str(&format!(" #{}", luid(card)));
++    }
++    id
++}
++
++fn prioritize(cards: &mut [Adapter], selected: &str) {
++    cards.sort_by_key(|c| std::cmp::Reverse(c.vram));
++    if let Some(i) = cards.iter().position(|c| key(cards, c) == selected) {
++        cards.swap(0, i);
++    }
++}
++
++pub(crate) fn gpu_options() -> serde_json::Value {
++    let cards = adapters();
++    let selected = preference().unwrap_or_default();
++    let options: Vec<_> = cards.iter().map(|c| serde_json::json!({
++        "id": key(&cards, c), "gpu": c.gpu, "bytes": c.vram, "luid": luid(c)
++    })).collect();
++    serde_json::json!({"selected":selected, "options":options})
++}
++
++pub(crate) fn save_gpu(id: &str) -> anyhow::Result<()> {
++    let cards = adapters();
++    anyhow::ensure!(id.is_empty() || cards.iter().any(|c| key(&cards, c) == id),
++        "GPU unavailable. Refresh System and choose an available adapter.");
++    let path = PREFERENCE.get().ok_or_else(|| anyhow::anyhow!("GPU preferences unavailable"))?;
++    crate::settings::atomic_write(path, id.as_bytes())
++}
++
++pub(super) fn manual_gpu() -> anyhow::Result<Option<String>> {
++    let selected = preference()?;
++    if selected.is_empty() { return Ok(None); }
++    let cards = adapters();
++    let card = cards.iter().find(|c| key(&cards, c) == selected)
++        .ok_or_else(|| anyhow::anyhow!("Selected GPU unavailable. Open System and choose Auto or another GPU."))?;
++    Ok(Some(luid(card)))
++}
++
+ pub(super) fn adapters() -> Vec<Adapter> {
+     use windows::{
+         Win32::Graphics::Dxgi::{
+@@ -27,9 +89,11 @@ pub(super) fn adapters() -> Vec<Adapter> {
+             return Vec::new();
+         };
+         let preferred = factory.cast::<IDXGIFactory6>().ok();
+-        (0..)
+-            .map_while(|index| {
+-                match &preferred {
++        let factory = &factory;
++        let preferred = &preferred;
++        let enumerate = |high: bool| (0..)
++            .map_while(move |index| {
++                match preferred.as_ref().filter(|_| high) {
+                     Some(f) => f.EnumAdapterByGpuPreference::<IDXGIAdapter1>(
+                         index,
+                         DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+@@ -62,7 +126,17 @@ pub(super) fn adapters() -> Vec<Adapter> {
+                     umd,
+                 })
+             })
+-            .collect()
++            .collect::<Vec<_>>();
++        let mut cards = enumerate(true);
++        if preferred.is_some() {
++            for card in enumerate(false) {
++                if !cards.iter().any(|c| c.luid == card.luid) {
++                    cards.push(card);
++                }
++            }
++        }
++        prioritize(&mut cards, &preference().unwrap_or_default());
++        cards
+     }
+ }
+ 
+diff --git a/launcher/src-tauri/src/platform/windows/launch.rs b/launcher/src-tauri/src/platform/windows/launch.rs
+index 123e560..d7c3e72 100644
+--- a/launcher/src-tauri/src/platform/windows/launch.rs
++++ b/launcher/src-tauri/src/platform/windows/launch.rs
+@@ -15,10 +15,10 @@ use crate::{
+ };
+ use anyhow::Result;
+ use std::{ffi::OsStr, path::Path};
+-pub(crate) struct LaunchContext;
++pub(crate) struct LaunchContext(Option<String>);
+ impl LaunchContext {
+     pub(crate) fn new(_: &mut Config, _: Kind) -> Result<Self> {
+-        Ok(Self)
++        Ok(Self(super::hardware::manual_gpu()?))
+     }
+     pub(crate) fn child(&self, c: &Config, root: &Path, _: Kind) -> Command {
+         let mut cmd = command(&c.paths.larp_exe);
+@@ -28,6 +28,8 @@ impl LaunchContext {
+                 cmd.env_remove(key);
+             }
+         }
++        cmd.env_remove("KINETIX_GPU_LUID");
++        if let Some(id) = &self.0 { cmd.env("KINETIX_GPU_LUID", id); }
+         cmd
+     }
+     pub(crate) fn inherited(&self, _: &str) -> Option<&OsStr> {
+diff --git a/launcher/src-tauri/src/platform/windows/mod.rs b/launcher/src-tauri/src/platform/windows/mod.rs
+index c043a26..1129d5f 100644
+--- a/launcher/src-tauri/src/platform/windows/mod.rs
++++ b/launcher/src-tauri/src/platform/windows/mod.rs
+@@ -16,7 +16,7 @@ mod profile;
+ pub(crate) use launch::*;
+ pub(crate) use profile::*;
+ mod hardware;
+-pub(crate) use hardware::{detect, primary_display};
++pub(crate) use hardware::{detect, primary_display, gpu_options, init_gpu_path, save_gpu};
+ pub(crate) use paths::*;
+ 
+ use crate::config::Config;
+diff --git a/launcher/src-tauri/tauri.conf.json b/launcher/src-tauri/tauri.conf.json
+index 8fe2c31..008c863 100644
+--- a/launcher/src-tauri/tauri.conf.json
++++ b/launcher/src-tauri/tauri.conf.json
+@@ -1,6 +1,6 @@
+ {
+   "$schema": "https://schema.tauri.app/config/2",
+-  "productName": "VODKA",
++  "productName": "Kinetix",
+   "version": "0.8.1",
+   "identifier": "app.skuza.vodka",
+   "build": {
+@@ -13,7 +13,7 @@
+     "windows": [{
+       "label": "main",
+       "create": false,
+-      "title": "VODKA",
++      "title": "Kinetix",
+       "decorations": false,
+       "width": 1040,
+       "height": 700,
+diff --git a/launcher/src/controls.ts b/launcher/src/controls.ts
+index 8ff35c3..64fe971 100644
+--- a/launcher/src/controls.ts
++++ b/launcher/src/controls.ts
+@@ -667,6 +667,7 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
+     { value: '40', label: '40' },
+     { value: '60', label: '60' },
+     { value: '120', label: '120' },
++    { value: '1000', label: '1000' },
+   ],
+   perf_alerts: [
+     { value: 'auto', label: 'Auto', matches: ['default', 'auto'] },
+diff --git a/launcher/src/graphics-presets.ts b/launcher/src/graphics-presets.ts
+index 9c181d3..dabe143 100644
+--- a/launcher/src/graphics-presets.ts
++++ b/launcher/src/graphics-presets.ts
+@@ -1,3 +1,4 @@
++import { setNotice } from './feedback'
+ import { t } from './i18n'
+ import { flushSettingWrites, forkDefaultProfile, saveConfig } from './persistence'
+ import { dlssFgStackState, isNvidiaGpu, settingValue } from './render'
+@@ -212,6 +213,22 @@ export function applyConsoleProfile(id: string): void {
+ }
+ 
+ export function applyGraphicsPreset(id: string): void {
++  if (id === 'kx-real' || id === 'kx-four') {
++    const four = id === 'kx-four'
++    const stack = dlssFgStackState('4x', 'dlss')
++    if (four && (stack.provider !== 'native' || !stack.streamlineReady)) {
++      setNotice('DLSS 4× requires a supported GPU and verified Streamline. Check System.', true)
++      return
++    }
++    // Preserve every graphics and world setting, even nonstandard manual tweaks.
++    const settings: Values = { frame_rate: '1000', frame_generation: four ? '4x' : 'off' }
++    if (four) settings.frame_generator = 'dlss'
++    applyWithUndo({
++      launch: { lazyPipelines: false, prepareMode: 'full', ...(four ? { useMfgUnlocker: false } : {}) },
++      settings,
++    }, four ? 'Kinetix DLSS 4×' : 'Kinetix Real FPS')
++    return
++  }
+   const preset = graphicsPresets().find(item => item.id === id)
+   if (preset) applyWithUndo(preset, t(preset.label), id)
+ }
+diff --git a/launcher/src/main.ts b/launcher/src/main.ts
+index 933180e..7dcf163 100644
+--- a/launcher/src/main.ts
++++ b/launcher/src/main.ts
+@@ -256,6 +256,10 @@ function wireEvents(): void {
+   app.addEventListener('change', event => {
+     if (state.updateInstalling) return
+     const target = event.target as HTMLInputElement | HTMLSelectElement
++    if (target.id === 'kinetix-gpu') {
++      if (!state.gpuSwitching) void switchGpu(target.value)
++      return
++    }
+     if (target.dataset.profileSelect !== undefined) {
+       const form = el('new-profile')
+       if (target.value) {
+@@ -659,3 +663,20 @@ void main().catch(error => {
+   }
+   playBrandIntro()
+ })
++
++async function switchGpu(id: string): Promise<void> {
++  state.gpuSwitching = true
++  renderPane()
++  try {
++    await invoke('set_gpu', { id })
++    await detectHardware()
++    await refreshPcChecks()
++    if (state.config.paths.larpExe) await refreshRuntimes(false)
++    setNotice('GPU preference saved. Reapply your graphics preset in Graphics.')
++  } catch (error) {
++    setNotice(error, true)
++  } finally {
++    state.gpuSwitching = false
++    if (state.tab === 'System') renderPane()
++  }
++}
+diff --git a/launcher/src/pages/settings/graphics-top.ts b/launcher/src/pages/settings/graphics-top.ts
+index fdefb2f..2d8c5d2 100644
+--- a/launcher/src/pages/settings/graphics-top.ts
++++ b/launcher/src/pages/settings/graphics-top.ts
+@@ -1,7 +1,7 @@
+ import type { ConfigFit } from '../../budget'
+ import { graphicsPresets, matchesPreset, presetHistory } from '../../graphics-presets'
+ import { t } from '../../i18n'
+-import { compactGpuName, displayChoice, el, formatChoiceLabel, formatSliderReadout, replaceContent, settingValue, tx } from '../../render'
++import { dlssFgStackState, compactGpuName, displayChoice, el, formatChoiceLabel, formatSliderReadout, replaceContent, settingValue, tx } from '../../render'
+ import { state } from '../../state'
+ import { esc } from '../../ui'
+ import { renderFitHint } from '../../vram-fit'
+@@ -32,6 +32,13 @@ export function renderGraphicsTop(fit: ConfigFit): string {
+   const hint = renderFitHint(fit) + (history?.undo && !history.undo.launch.console
+     ? `<button type="button" class="link-btn" id="undo-preset" data-action="undo-preset">${tx('Undo')}</button>` : '')
+   return `<div class="verdict"><h1>${esc(verdict(fit, current && t(current.label)))}</h1>${hint}</div>
++    <div style="display:flex;flex-wrap:wrap;gap:6px" aria-label="Kinetix">
++      <button type="button" class="btn sm" data-action="graphics-preset" data-profile="kx-real"
++        ${pending ? 'disabled' : ''}>Kinetix · Real FPS</button>
++      ${dlssFgStackState('4x', 'dlss').provider === 'native' ? `<button type="button" class="btn sm"
++        data-action="graphics-preset" data-profile="kx-four" ${pending ? 'disabled' : ''}>Kinetix · DLSS 4×</button>` : ''}
++      <small>Keep graphics · Full shaders · 1000 FPS ceiling</small>
++    </div>
+     <div class="looks" role="radiogroup" aria-label="${tx('Quality preset')}">
+       ${presets.map(item => `<button type="button" class="look" role="radio" id="graphics-${item.id}"
+         data-action="graphics-preset" data-profile="${item.id}" aria-checked="${item === current}"
+diff --git a/launcher/src/pages/system.ts b/launcher/src/pages/system.ts
+index 35877dc..ac0a94d 100644
+--- a/launcher/src/pages/system.ts
++++ b/launcher/src/pages/system.ts
+@@ -577,7 +577,7 @@ function renderSetup(): string {
+         <div><h1 id="health-title"></h1><p id="health-note"></p></div>
+         <button type="button" class="btn" id="setup-recheck" data-action="setup-recheck">${icons.refresh}<span>${tx('Recheck all')}</span></button>
+       </div>
+-      ${renderHardware()}
++      ${renderHardware()}${renderGpuChoice()}
+       <div class="page-cols"><div class="page-main">
+       <div id="play-facts" hidden></div>
+       ${state.boot?.platform?.runnerChoices.length ? renderRunnerSetup() : ''}
+@@ -669,3 +669,24 @@ export {
+   systemPage,
+   updateSetupBadge,
+ }
++
++function renderGpuChoice(): string {
++  const choice = state.hardware?.gpuChoice
++  if (!choice) return ''
++  const { selected, options } = choice
++  const missing = selected && !options.some(card => card.id === selected)
++  const disabled = state.gpuSwitching || isBusyProcess() || state.runtimeBusy || state.updateInstalling
++  return `<section class="kinetix-gpu">
++    <label for="kinetix-gpu">Graphics adapter</label>
++    <select id="kinetix-gpu" aria-describedby="gpu-selection-note"${disabled ? ' disabled' : ''}>
++      <option value=""${!selected ? ' selected' : ''}>Auto (prefer dedicated GPU)</option>
++      ${missing ? '<option selected disabled>Selected GPU unavailable</option>' : ''}
++      ${options.map(card => {
++        const duplicate = options.some(other => other.id !== card.id && other.gpu === card.gpu)
++        return `<option value="${esc(card.id)}"${selected === card.id ? ' selected' : ''}>${esc(card.gpu)} · ${esc(formatBytes(card.bytes))}${duplicate ? ' · ' + esc(card.luid) : ''}</option>`
++      }).join('')}
++    </select>
++    <small id="gpu-selection-note">${missing ? 'Choose Auto or another GPU before launching.' :
++      'Saved automatically for shader preparation and gameplay. Reapply your Play preset after changing GPU brands.'}</small>
++  </section>`
++}
+diff --git a/launcher/src/shell.ts b/launcher/src/shell.ts
+index fca313f..6e9726b 100644
+--- a/launcher/src/shell.ts
++++ b/launcher/src/shell.ts
+@@ -989,7 +989,7 @@ function mountShell(): void {
+       </div>
+ 
+       <header class="top" data-tauri-drag-region>
+-        <div class="brand" data-tauri-drag-region>${brandMark}<b data-tauri-drag-region>VODKA</b></div>
++        <div class="brand" data-tauri-drag-region>${brandMark}<b data-tauri-drag-region>KINETIX 1.17</b></div>
+         <nav class="nav" role="tablist" aria-label="${tx('Primary views')}">
+           <span class="slab"></span>
+           ${primary.map(id => `<button class="nv" id="tab-${id}" role="tab" data-tab="${id}" aria-controls="pane"
+diff --git a/launcher/src/state.ts b/launcher/src/state.ts
+index 3368de6..6d8b241 100644
+--- a/launcher/src/state.ts
++++ b/launcher/src/state.ts
+@@ -48,6 +48,7 @@ class LauncherState {
+   coreMismatch?: import('./types').CoreMismatch
+   keptCorePair = ''
+   pairingBusy = false
++  gpuSwitching = false
+   runtimeBusy = false
+   runtimeLoading = false
+   runtimeProgress: RuntimeProgress | undefined
+diff --git a/launcher/src/types.ts b/launcher/src/types.ts
+index 578dd30..c354814 100644
+--- a/launcher/src/types.ts
++++ b/launcher/src/types.ts
+@@ -182,6 +182,7 @@ export interface UpdateProgress {
+ }
+ 
+ export interface Hardware {
++  gpuChoice?: { selected: string, options: { id: string, gpu: string, bytes: number, luid: string }[] }
+   displayWidth?: number
+   displayHeight?: number
+   arch: 'turing' | 'ampere' | 'ada' | 'blackwell' | 'rdna2' | 'rdna3' | 'rdna4' | 'arc' | 'unknown'
+diff --git a/launcher/src/updates.ts b/launcher/src/updates.ts
+index 927b331..b785172 100644
+--- a/launcher/src/updates.ts
++++ b/launcher/src/updates.ts
+@@ -149,6 +149,7 @@ function showCheckResult(text: string, error = false, pending = false): void {
+ }
+ 
+ async function checkForUpdates(manual: boolean): Promise<void> {
++  if (document.documentElement?.dataset?.kinetix) { if (manual) setNotice('Kinetix v1.17 · Use Kinetix builds for updates.'); return }
+   if (state.boot?.platform?.updateMode === 'manual') return
+   if (state.updateChecking || state.updateInstalling || (!manual && state.updateInfo)) return
+   state.updateChecking = true
+@@ -230,6 +231,7 @@ function updateLocksClose(): boolean {
+ // Fetch only on request. Keep the selected tag local to this dialog, separate
+ // from the latest-version banner and any in-flight startup update check.
+ async function showPreviousVersions(): Promise<void> {
++  if (document.documentElement?.dataset?.kinetix) { setNotice('Kinetix v1.17 · Use Kinetix builds for updates.'); return }
+   if (state.boot?.platform?.updateMode === 'manual') return
+   if (updateBusy() || document.querySelector('dialog.version-picker')) return
+   const dialog = document.createElement('dialog')
+diff --git a/launcher/tests/graphics-presets.test.mjs b/launcher/tests/graphics-presets.test.mjs
+index e1335de..fe7ebce 100644
+--- a/launcher/tests/graphics-presets.test.mjs
++++ b/launcher/tests/graphics-presets.test.mjs
+@@ -270,7 +270,7 @@ test('Graphics shows the active preset, gated Pro and a profile-scoped one-step
+   const choices = [...html.matchAll(/data-seg-key="console" data-seg-value="([^"]+)"/g)].map(m => m[1])
+   assert.deepEqual(choices, ['series-s', 'series-x', 'ps5-pro'])
+   assert.deepEqual(segmentedTitleControls.frame_generation.map(o => o.value), ['default', '2x', '3x', '4x'])
+-  assert.deepEqual(segmentedTitleControls.frame_rate.map(o => o.value), ['default', '20', '30', '40', '60', '120'])
++  assert.deepEqual(segmentedTitleControls.frame_rate.map(o => o.value), ['default', '20', '30', '40', '60', '120', '1000'])
+   app.hardware.vramBytes = 11.49 * 2 ** 30
+   assert.doesNotMatch(app.renderConsoleProfileControl(), /data-seg-value="ps5-pro"[^>]*disabled/)
+   assert.doesNotMatch(app.renderConsoleProfileControl(), /quick-hint/)
+@@ -395,3 +395,39 @@ test('Graphics distinguishes queued, installing and manual DLSS and updates only
+   s.runtimeAuto = { manages: () => false, queuedIds: [] }
+   assert.match(s.renderDlssRuntimeCallouts(), /data-runtime="dlss"/)
+ })
++
++for (const id of ['series-s','series-x','ps5-pro']) {
++  for (const mode of ['kx-real','kx-four']) {
++    test('Kinetix preserves exact visuals, world and resolution for ' + id + ' ' + mode, () => {
++      const app = fixture('blackwell')
++      app.packages = [{id:'streamline', status:'Verified'}]
++      app.config.launch.resolution = '1920x1200'
++      app.applyConsoleProfile(id)
++      Object.assign(app.values, { traffic_density:'100%', crowd_density:'100%', draw_scale:'125%',
++        texture_detail:'full', upscaler:'dlss', upscaler_mode:'ultra quality', frame_rate:'30',
++        frame_generation:'2x', frame_generator:'fsr', global_illumination_quality:'high' })
++      const before = {...app.values}
++      app.applyGraphicsPreset(mode)
++      assert.equal(app.activeConsoleProfile(), id)
++      assert.equal(app.config.launch.resolution, '1920x1200')
++      assert.equal(app.config.launch.prepareMode, 'full')
++      assert.equal(app.config.launch.lazyPipelines, false)
++      assert.deepEqual({...app.values}, {...before, frame_rate:'1000',
++        frame_generation:mode === 'kx-four' ? '4x' : 'off', frame_generator:mode === 'kx-four' ? 'dlss' : 'fsr'})
++      app.undoGraphicsPreset()
++      assert.deepEqual({...app.values}, before)
++    })
++  }
++}
++test('Native DLSS 4x needs verified Streamline and supported hardware', () => {
++  for (const arch of ['blackwell','ampere','ada','rdna3']) {
++    const app = fixture(arch)
++    if (arch !== 'blackwell') app.packages = [{id:'streamline',status:'Verified'}]
++    let notice
++    app.setNotice = msg => { notice = msg }
++    const before = {...app.values}
++    app.applyGraphicsPreset('kx-four')
++    assert.match(notice, /Streamline/)
++    assert.deepEqual({...app.values},before)
++  }
++})
+diff --git a/launcher/tests/setting-save.test.mjs b/launcher/tests/setting-save.test.mjs
+index 43af4a9..0638aef 100644
+--- a/launcher/tests/setting-save.test.mjs
++++ b/launcher/tests/setting-save.test.mjs
+@@ -443,7 +443,7 @@ test('the FPS cap control offers exactly the runtime frame_rate choices, 120 inc
+   const rust = readFileSync(new URL('../../crates/larp-game/src/settings.rs', import.meta.url), 'utf8')
+   const block = rust.slice(rust.indexOf('key: "frame_rate"'))
+   const choices = [...block.slice(0, block.indexOf('when:')).matchAll(/c\("(\d+)", \d+\.0\)/g)].map(match => match[1])
+-  assert.deepEqual(choices, ['20', '30', '40', '60', '120'])
++  assert.deepEqual(choices, ['20', '30', '40', '60', '120', '1000'])
+   assert.deepEqual(segmentedTitleControls.frame_rate.map(option => option.value), ['default', ...choices])
+   assert.deepEqual(segmentedTitleControls.frame_rate.slice(1).map(option => option.label), choices)
+ })
+diff --git a/launcher/tests/system-saves.test.mjs b/launcher/tests/system-saves.test.mjs
+index f67f40c..e41af86 100644
+--- a/launcher/tests/system-saves.test.mjs
++++ b/launcher/tests/system-saves.test.mjs
+@@ -5,7 +5,7 @@ import ts from 'typescript'
+ import { launcherScript, statements } from './launcher-source.mjs'
+ import { t } from '../src/i18n.ts'
+ 
+-const names = ['esc', 'tx', 'renderSetup', 'renderHardware', 'renderSetupRow', 'renderRuntimeRow', 'renderRuntimes',
++const names = ['esc', 'tx', 'renderSetup', 'renderGpuChoice', 'renderHardware', 'renderSetupRow', 'renderRuntimeRow', 'renderRuntimes',
+   'renderRuntimeBadgeHtml', 'runtimeDot', 'runSetupAction', 'applySetupFix', 'reviewSetupChange', 'applyAllSetupFixes', 'compactGpuName', 'formatBytes', 'larpRootDir',
+   'isBulkSetupFix', 'confirmSaveImport', 'confirmSaveRestore', 'slotCount', 'saveDate']
+ const functions = statements.filter(n => ts.isFunctionDeclaration(n) && names.includes(n.name.text))
+diff --git a/scripts/build-release.ps1 b/scripts/build-release.ps1
+index d522ad1..029d968 100644
+--- a/scripts/build-release.ps1
++++ b/scripts/build-release.ps1
+@@ -517,9 +517,9 @@ if ($actualShaderPack -cne $pinnedShaderPack) {
+     throw "SHADER_PACK_SHA256 in '$pcsetupPath' ($pinnedShaderPack) disagrees with compiled shader-replace ($actualShaderPack). Update SHADER_PACK_SHA256 before packaging."
+ }
+ 
+-$package = 'vodka-win64'
++$package = 'Kinetix-Windows-x64'
+ $zipName = "$package.zip"
+-$setupName = 'VODKA-Setup.exe'
++$setupName = 'Kinetix-v1.17-Setup.exe'
+ $linuxName = 'vodka-linux-x86_64.tar.gz'
+ $dist = Join-Path $repo 'dist'
+ $release = Join-Path $dist $package
+@@ -527,7 +527,7 @@ $stage = Join-Path $dist ('.release-' + [guid]::NewGuid().ToString('N') + '.part
+ $payload = Join-Path $stage $package
+ $backup = Join-Path $stage 'previous'
+ 
+-$rootFiles = @('vodka.exe', 'vodka-launcher.exe', 'LICENSE', 'README.md', 'CHANGELOG.md')
++$rootFiles = @('vodka.exe', 'Kinetix.exe', 'LICENSE', 'README.md', 'CHANGELOG.md')
+ $subfolders = @{
+     'linux' = '^((setup|run|common)\.sh|README\.md)$'
+     'scripts' = '^get-runtimes\.ps1$'
+@@ -590,7 +590,7 @@ try {
+         New-Item -ItemType Directory -Path (Join-Path $payload $folder) | Out-Null
+     }
+     Copy-Item -LiteralPath $exe -Destination (Join-Path $payload 'vodka.exe')
+-    Copy-Item -LiteralPath $launcherExe -Destination (Join-Path $payload 'vodka-launcher.exe')
++    Copy-Item -LiteralPath $launcherExe -Destination (Join-Path $payload 'Kinetix.exe')
+     foreach ($name in $copies.Keys) {
+         Copy-Item -LiteralPath (Join-Path $repo $copies[$name]) -Destination (Join-Path $payload $name)
+     }
+@@ -612,7 +612,7 @@ try {
+     Add-Type -AssemblyName System.IO.Compression
+     Add-Type -AssemblyName System.IO.Compression.FileSystem
+     $zip = Join-Path $stage $zipName
+-    $entryNames = @('vodka.exe', 'vodka-launcher.exe') + @($copies.Keys) +
++    $entryNames = @('vodka.exe', 'Kinetix.exe') + @($copies.Keys) +
+         @($shaderFiles.Keys | ForEach-Object { "shader-replace/$_" })
+     $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
+     try {
+@@ -631,7 +631,7 @@ try {
+         foreach ($entry in $archive.Entries) { $entries[$entry.FullName] = $entry }
+         $missing = @($entryNames | Where-Object { -not $entries.ContainsKey($_) })
+         if ($missing) { throw "The zip is missing: $($missing -join ', ')." }
+-        foreach ($name in @('vodka.exe', 'vodka-launcher.exe')) {
++        foreach ($name in @('vodka.exe', 'Kinetix.exe')) {
+             $memory = New-Object IO.MemoryStream
+             $stream = $entries[$name].Open()
+             try { $stream.CopyTo($memory) } finally { $stream.Dispose() }
+@@ -664,7 +664,7 @@ try {
+         }
+         Set-Content -LiteralPath $uninstallFiles -Value $deletes -Encoding ascii
+         Invoke-Build $repo @{} {
+-            & $makensis /V2 "/DVERSION=$version" "/DPAYLOAD=$payload" "/DICON=$icon" "/DOUTFILE=$setup" "/DUNINSTALL_FILES=$uninstallFiles" $nsi
++            & $makensis /V2 "/DVERSION=1.17" "/DPAYLOAD=$payload" "/DICON=$icon" "/DOUTFILE=$setup" "/DUNINSTALL_FILES=$uninstallFiles" $nsi
+         }
+         if (-not (Test-Path -LiteralPath $setup -PathType Leaf) -or (Get-Item -LiteralPath $setup).Length -lt 1MB) {
+             throw "NSIS installer '$setup' is missing or unexpectedly small."
+diff --git a/scripts/vodka-setup.nsi b/scripts/vodka-setup.nsi
+index d64ad4a..387b553 100644
+--- a/scripts/vodka-setup.nsi
++++ b/scripts/vodka-setup.nsi
+@@ -1,9 +1,8 @@
+-; VODKA per-user Windows installer (NSIS 3.x / MUI2)
++; Kinetix per-user Windows installer (NSIS 3.x / MUI2)
+ ; Built by scripts\build-release.ps1 with:
+-;   /DVERSION=x.y.z /DPAYLOAD=<staged-vodka-win64-dir> /DICON=<icon.ico> /DOUTFILE=<VODKA-Setup.exe>
++;   /DVERSION=x.y.z /DPAYLOAD=<staged-vodka-win64-dir> /DICON=<icon.ico> /DOUTFILE=<Kinetix-Setup.exe>
+ ;
+-; Installs into %LOCALAPPDATA%\VODKA (no admin / UAC required) so VODKA's
+-; built-in self-updater can update vodka-launcher.exe and vodka.exe in place.
++; Per-user install independent of the original VODKA application.
+ 
+ Unicode True
+ 
+@@ -22,8 +21,8 @@ Unicode True
+   !error "OUTFILE must be defined (/DOUTFILE=path)"
+ !endif
+ 
+-!define APP_NAME "VODKA"
+-!define PUBLISHER "skuza-oss"
++!define APP_NAME "Kinetix"
++!define PUBLISHER "Kinetix contributors"
+ !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
+ !define APP_KEY "Software\${APP_NAME}"
+ 
+@@ -42,7 +41,7 @@ ShowUnInstDetails show
+ !define MUI_UNICON "${ICON}"
+ !define MUI_WELCOMEPAGE_TITLE "Install ${APP_NAME} ${VERSION}"
+ !define MUI_WELCOMEPAGE_TEXT "This wizard installs ${APP_NAME} and its launcher into your user folder (no administrator rights needed).$\r$\n$\r$\nAfter installation, launch ${APP_NAME} from your Desktop or Start Menu shortcut to set up your files and start playing."
+-!define MUI_FINISHPAGE_RUN "$INSTDIR\vodka-launcher.exe"
++!define MUI_FINISHPAGE_RUN "$INSTDIR\Kinetix.exe"
+ !define MUI_FINISHPAGE_RUN_TEXT "Launch ${APP_NAME}"
+ !define MUI_FINISHPAGE_NOAUTOCLOSE
+ 
+@@ -62,6 +61,7 @@ Section "Install" SecInstall
+ 
+   ; Copy only the release payload; never delete user-downloaded runtimes
+   ; (dlss, fsr, streamline, D3D12, xess, mfg, mods, bindings.ini) on upgrade.
++  SetOverwrite on
+   File /r "${PAYLOAD}\*.*"
+ 
+   ; Save install dir for future upgrades
+@@ -78,7 +78,7 @@ Section "Install" SecInstall
+   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${APP_NAME}"
+   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
+   WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "${PUBLISHER}"
+-  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\vodka-launcher.exe,0"
++  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\Kinetix.exe,0"
+   WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
+   WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+   WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
+@@ -88,9 +88,9 @@ Section "Install" SecInstall
+ 
+   ; Start Menu and Desktop shortcuts (WorkingDirectory = $INSTDIR)
+   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
+-  CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\vodka-launcher.exe" "" "$INSTDIR\vodka-launcher.exe" 0
++  CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\Kinetix.exe" "" "$INSTDIR\Kinetix.exe" 0
+   CreateShortCut "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk" "$INSTDIR\Uninstall.exe"
+-  CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\vodka-launcher.exe" "" "$INSTDIR\vodka-launcher.exe" 0
++  CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\Kinetix.exe" "" "$INSTDIR\Kinetix.exe" 0
+ SectionEnd
+ 
+ Section "Uninstall"
+@@ -100,7 +100,7 @@ Section "Uninstall"
+   Delete "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk"
+   RMDir "$SMPROGRAMS\${APP_NAME}"
+ 
+-  ; Remove only files/folders installed by VODKA (preserve user files if any)
++  ; Remove only files/folders installed by Kinetix (preserve user files if any)
+   !include "${UNINSTALL_FILES}"
+   Delete "$INSTDIR\Uninstall.exe"
+   RMDir "$INSTDIR\shader-replace"
