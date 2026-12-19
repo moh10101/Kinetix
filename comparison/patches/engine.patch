@@ -1,0 +1,411 @@
+diff --git a/crates/larp-game/src/settings.rs b/crates/larp-game/src/settings.rs
+index 75664af..e2456ae 100644
+--- a/crates/larp-game/src/settings.rs
++++ b/crates/larp-game/src/settings.rs
+@@ -581,7 +581,7 @@ pub const SETTINGS: &[Setting] = &[
+         // target interval and the game timer's least step from it at
+         // every apply.
+         target: field(0x660, Kind::U32),
+-        choices: &[c("20", 20.0), c("30", 30.0), c("40", 40.0), c("60", 60.0), c("120", 120.0)],
++        choices: &[c("20", 20.0), c("30", 30.0), c("40", 40.0), c("60", 60.0), c("120", 120.0), c("1000", 1000.0)],
+         when: When::Now,
+         env: Some("LARP_FRAME_RATE"),
+     },
+@@ -1117,7 +1117,7 @@ mod tests {
+         assert_eq!(def.target, Target::Field { at: 0x660, kind: Kind::U32 });
+         assert_eq!(def.env, Some("LARP_FRAME_RATE"));
+         let caps: Vec<_> = def.choices.iter().map(|c| (c.text, c.value)).collect();
+-        assert_eq!(caps, [("20", 20.0), ("30", 30.0), ("40", 40.0), ("60", 60.0), ("120", 120.0)]);
++        assert_eq!(caps, [("20", 20.0), ("30", 30.0), ("40", 40.0), ("60", 60.0), ("120", 120.0), ("1000", 1000.0)]);
+         for c in def.choices {
+             assert_eq!(c.text.parse::<f64>().unwrap(), c.value);
+             assert_eq!(c.value.fract(), 0.0);
+diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
+index 9b57c63..0c9678b 100644
+--- a/crates/larp-gpu/src/host.rs
++++ b/crates/larp-gpu/src/host.rs
+@@ -2727,6 +2727,15 @@ fn select_device(usage: HostUse) -> Result<SelectedDevice, DeviceFailure> {
+     }
+ 
+     let mut last_error = None;
++    if let Ok(requested) = std::env::var("KINETIX_GPU_LUID") {
++        adapters.retain(|(_, desc)| adapter_luid(desc) == requested);
++        if adapters.is_empty() {
++            tracing::error!("Selected GPU unavailable. Choose Auto in Kinetix System.");
++            return Err(windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, "Selected GPU unavailable").into());
++        }
++        tracing::info!(luid = %requested, "Kinetix manual GPU selection");
++    }
++
+     let usable = adapters.into_iter().filter_map(|(adapter, desc)| {
+         match checked_device(&adapter, desc.VendorId, usage) {
+             Ok((device, integrated)) => Some(((device, adapter, desc), integrated)),
+diff --git a/crates/larp-gpu/src/kinetix_schedule.rs b/crates/larp-gpu/src/kinetix_schedule.rs
+new file mode 100644
+index 0000000..6ef81be
+--- /dev/null
++++ b/crates/larp-gpu/src/kinetix_schedule.rs
+@@ -0,0 +1,89 @@
++//! Scheduling only. No graphics settings, resource contents or presentation limits.
++use std::collections::VecDeque;
++
++/// Prefer resources already referenced by the game. Limit scanning and
++/// shifting under the queue lock. Force FIFO after three bypasses.
++pub(crate) fn pop<T, M>(
++    jobs: &mut VecDeque<(T, M)>,
++    bypasses: &mut u8,
++    needed: Option<fn(&T) -> bool>,
++) -> Option<T> {
++    if jobs.len() > 1 && *bypasses < 3
++        && let Some(urgent) = needed
++        && let Some(i) = jobs.iter().take(16).position(|(job, _)| urgent(job))
++        && i != 0
++    {
++        *bypasses += 1;
++        return jobs.remove(i).map(|(job, _)| job);
++    }
++    *bypasses = 0;
++    jobs.pop_front().map(|(job, _)| job)
++}
++
++#[derive(Default)]
++pub(crate) struct Pressure {
++    slow: u8,
++    good: u8,
++    active: bool,
++}
++
++impl Pressure {
++    /// Called on the existing half-second advisor thread using title presents.
++    /// Ignore isolated short dips, react promptly below 30, and avoid
++    /// oscillation by requiring three seconds of margin before expanding.
++    pub(crate) fn update(&mut self, fps: Option<f32>) -> bool {
++        let Some(rate) = fps.filter(|v| v.is_finite() && *v > 0.0) else {
++            *self = Self::default();
++            return false;
++        };
++        self.slow = if rate < 40.0 { self.slow.saturating_add(1) } else { 0 };
++        self.good = if rate >= 44.0 { self.good.saturating_add(1) } else { 0 };
++        if rate < 30.0 || self.slow >= 2 { self.active = true; }
++        if self.good >= 6 { self.active = false; }
++        self.active
++    }
++}
++
++pub(crate) fn preload_workers(normal: usize, bulk: bool, pressure: bool) -> usize {
++    if pressure && !bulk { 1 } else { normal }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn urgent_first_without_starving_old_work() {
++        let mut q: VecDeque<_> = (0..8).map(|n| (n, ())).collect();
++        let mut skips = 0;
++        let drained: Vec<_> = std::iter::from_fn(|| pop(&mut q, &mut skips, Some(|i| *i > 0))).collect();
++        assert_eq!(drained, [1,2,3,0,4,5,6,7]);
++    }
++    #[test]
++    fn bounded_search_and_regular_fifo() {
++        let mut q: VecDeque<_> = (0..32).map(|n| (n, ())).collect();
++        let mut skips = 0;
++        assert_eq!(pop(&mut q,&mut skips,Some(|i| *i == 16)), Some(0));
++        assert_eq!(pop(&mut q,&mut skips,None), Some(1));
++        assert_eq!(pop(&mut q,&mut skips,Some(|i| *i == 16)), Some(16));
++        assert_eq!(q.len(), 29);
++    }
++    #[test]
++    fn slow_driving_and_recovery() {
++        let mut p = Pressure::default();
++        assert!(!p.update(Some(39.0)));
++        assert!(!p.update(Some(40.0)));
++        assert!(p.update(Some(29.0)));
++        for _ in 0..5 { assert!(p.update(Some(48.0))); }
++        assert!(p.update(Some(42.0)));
++        for _ in 0..5 { assert!(p.update(Some(45.0))); }
++        assert!(!p.update(Some(45.0)));
++        assert!(!p.update(Some(34.0)));
++        assert!(p.update(Some(34.0)));
++        assert!(!p.update(None));
++        for cap in 1..=4 {
++            assert_eq!(preload_workers(cap,true,true),cap);
++            assert_eq!(preload_workers(cap,false,false),cap);
++            assert_eq!(preload_workers(cap,false,true),1);
++        }
++    }
++}
+diff --git a/crates/larp-gpu/src/kinetix_staging.rs b/crates/larp-gpu/src/kinetix_staging.rs
+new file mode 100644
+index 0000000..b324e87
+--- /dev/null
++++ b/crates/larp-gpu/src/kinetix_staging.rs
+@@ -0,0 +1,58 @@
++//! Short-lived per-loader reuse of a saturated texture staging limit.
++//! Cache only when *both* headrooms are at least twice the saturation point.
++use std::cell::Cell;
++use std::time::{Duration, Instant};
++
++const MAX: u64 = 256 << 20;
++const REUSE: Duration = Duration::from_millis(2);
++
++thread_local! {
++    static LAST_FULL: Cell<Option<Instant>> = const { Cell::new(None) };
++}
++
++pub(super) fn limit(probe: impl FnOnce() -> Option<(u64, u64)>) -> usize {
++    LAST_FULL.with(|last| sample(last, Instant::now(), probe))
++}
++
++fn sample(last: &Cell<Option<Instant>>, now: Instant, probe: impl FnOnce() -> Option<(u64,u64)>) -> usize {
++    if last.get().is_some_and(|t| now.saturating_duration_since(t) < REUSE) {
++        return MAX as usize;
++    }
++    let available = probe().map_or(0, |(commit, ram)| commit.min(ram));
++    last.set((available >= 16 * MAX).then_some(now));
++    (available / 8).min(MAX) as usize
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn burst_then_pressure() {
++        let last = Cell::new(None);
++        let start = Instant::now();
++        let mut probes = 0;
++        for i in 0..2000 {
++            let result = sample(&last, start + Duration::from_micros(i), || {
++                probes += 1;
++                Some((16 * MAX, 32 * MAX))
++            });
++            assert_eq!(result, MAX as usize);
++        }
++        assert_eq!(probes, 1);
++        let t = start + REUSE;
++        for (commit, ram) in [(MAX, 32 * MAX), (32 * MAX, MAX), (0, MAX)] {
++            assert_eq!(sample(&last, t, || Some((commit, ram))), (commit.min(ram)/8) as usize);
++        }
++        assert_eq!(sample(&last, t, || None), 0);
++    }
++
++    #[test]
++    fn only_cache_abundant_memory() {
++        let last = Cell::new(None);
++        for p in [None, Some((0,0)), Some((16*MAX-1,32*MAX)), Some((32*MAX,16*MAX-1))] {
++            sample(&last, Instant::now(), || p);
++            assert!(last.get().is_none());
++        }
++        assert_eq!(limit(|| None), 0);
++    }
++}
+diff --git a/crates/larp-gpu/src/lib.rs b/crates/larp-gpu/src/lib.rs
+index 460a157..60e1b80 100644
+--- a/crates/larp-gpu/src/lib.rs
++++ b/crates/larp-gpu/src/lib.rs
+@@ -44,6 +44,7 @@ mod passes;
+ pub mod pager;
+ pub mod pieces;
+ /// Streamed mip levels on the card, under handles (in the title's memory's place).
++mod kinetix_schedule;
+ pub mod mips;
+ mod detile_gpu;
+ mod bufobj;
+diff --git a/crates/larp-gpu/src/mips.rs b/crates/larp-gpu/src/mips.rs
+index 7abbd66..6e62efa 100644
+--- a/crates/larp-gpu/src/mips.rs
++++ b/crates/larp-gpu/src/mips.rs
+@@ -1714,12 +1714,14 @@ pub(crate) fn pool_workers(logical: usize) -> usize {
+ }
+ 
+ struct WorkQueue<T> {
++    urgent: Option<fn(&T) -> bool>,
+     capacity: usize,
+     state: Mutex<QueueState<T>>,
+     ready: Condvar,
+ }
+ 
+ struct QueueState<T> {
++    bypasses: u8,
+     jobs: VecDeque<(T, crate::list::DetileQueued)>,
+     closed: bool,
+ }
+@@ -1728,7 +1730,8 @@ impl<T> WorkQueue<T> {
+     fn new(capacity: usize) -> Self {
+         Self {
+             capacity,
+-            state: Mutex::new(QueueState { jobs: VecDeque::new(), closed: false }),
++            urgent: None,
++            state: Mutex::new(QueueState { jobs: VecDeque::new(), closed: false, bypasses: 0 }),
+             ready: Condvar::new(),
+         }
+     }
+@@ -1753,7 +1756,8 @@ impl<T> WorkQueue<T> {
+         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+         let mut state = self.ready.wait_while(state, |s| s.jobs.is_empty() && !s.closed)
+             .unwrap_or_else(|e| e.into_inner());
+-        state.jobs.pop_front().map(|(job, _)| job)
++        let QueueState { jobs, bypasses, .. } = &mut *state;
++        crate::kinetix_schedule::pop(jobs, bypasses, self.urgent)
+     }
+ 
+     fn close(&self) {
+@@ -1776,8 +1780,14 @@ impl<T> Drop for Workers<T> {
+ 
+ impl<T: Send + 'static> Workers<T> {
+     fn start(name: &'static str, capacity: usize, work: fn(T)) -> Option<Self> {
++        Self::start_with_priority(name, capacity, work, None)
++    }
++
++    fn start_with_priority(name: &'static str, capacity: usize, work: fn(T), urgent: Option<fn(&T) -> bool>) -> Option<Self> {
+         let logical = std::thread::available_parallelism().map_or(1, |n| n.get());
+-        let queue = Arc::new(WorkQueue::new(capacity));
++        let mut queue = WorkQueue::new(capacity);
++        queue.urgent = urgent;
++        let queue = Arc::new(queue);
+         let mut started = false;
+         for i in 0..pool_workers(logical) {
+             let jobs = queue.clone();
+@@ -3436,17 +3446,13 @@ fn insert_loaded(m: &mut Mips, r: Record, detile: Option<LoadedDetile>, upload:
+     (handle, None)
+ }
+ 
+-/// Staged snapshots may use at most an eighth of the measured free RAM
+-/// or commit headroom, whichever is lower, up to 256 MiB.
+-const STAGED_MAX: u64 = 256 << 20;
++#[path = "kinetix_staging.rs"]
++mod kinetix_staging;
++
+ static STAGED: AtomicUsize = AtomicUsize::new(0);
+ 
+ fn staged_cap() -> usize {
+-    crate::host::available_physical_ram()
+-        .into_iter()
+-        .chain(crate::host::available_commit_headroom())
+-        .min()
+-        .map_or(0, |free| (free / 8).min(STAGED_MAX) as usize)
++    kinetix_staging::limit(crate::pipeline::avail_memory_headroom)
+ }
+ 
+ struct Snapshot(Vec<u8>);
+@@ -3577,7 +3583,8 @@ fn send_loaded_detile(job: Arc<LoadedJob>) -> Result<(), Arc<LoadedJob>> {
+     // returns the original snapshot and Landing for immediate inline work.
+     static WORKERS: OnceLock<Option<Workers<Arc<LoadedJob>>>> = OnceLock::new();
+     let workers = WORKERS.get_or_init(|| {
+-        Workers::start("larp-detile", EARLY_MOST as usize, |job: Arc<LoadedJob>| job.run())
++        Workers::start_with_priority("larp-detile", EARLY_MOST as usize,
++            |job: Arc<LoadedJob>| job.run(), Some(|job| job.landing.needed.load(Relaxed)))
+     });
+     match workers {
+         Some(workers) => workers.queue.try_push(job).map_err(|(_, job)| job),
+diff --git a/crates/larp-gpu/src/overlay/advisor.rs b/crates/larp-gpu/src/overlay/advisor.rs
+index 02adeee..e94fac8 100644
+--- a/crates/larp-gpu/src/overlay/advisor.rs
++++ b/crates/larp-gpu/src/overlay/advisor.rs
+@@ -94,7 +94,7 @@ const CAP_IMPAIRED: f32 = 0.90;
+ pub const UNCAPPED_IMPAIRED: f32 = 45.0;
+ /// The highest cap F10's `Frame rate limit` offers (`larp_game` settings'
+ /// `frame_rate` choices): at it, raising the cap is no advice.
+-pub const HIGHEST_CAP: u32 = 120;
++pub const HIGHEST_CAP: u32 = 1000;
+ 
+ /// `perf_alerts`: when the advisor shows anything outside F9 and F10.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+@@ -145,7 +145,8 @@ static FRAME_CAP: AtomicU32 = AtomicU32::new(0);
+ /// The frame cap the title runs at (`frame_rate`, the layer's or the
+ /// title's own); `None` or 0 for none.
+ pub fn note_frame_cap(fps: Option<u32>) {
+-    FRAME_CAP.store(fps.unwrap_or(0), Ordering::Relaxed);
++    // Use the uncapped performance thresholds for the 1000 FPS profile.
++    FRAME_CAP.store(fps.filter(|&v| v != HIGHEST_CAP).unwrap_or(0), Ordering::Relaxed);
+ }
+ 
+ /// The title's frames that reached the host's present.
+@@ -935,6 +936,7 @@ pub(crate) fn start() {
+ }
+ 
+ fn run() {
++    let mut pressure = crate::kinetix_schedule::Pressure::default();
+     let mut last = (Instant::now(), FRAMES.load(Ordering::Relaxed));
+     let stamped = std::sync::OnceLock::new();
+     loop {
+@@ -944,6 +946,9 @@ fn run() {
+         let presented = frames.saturating_sub(last.1);
+         let seconds = now.duration_since(last.0).as_secs_f32();
+         last = (now, frames);
++        let rate = (seconds > 0.0 && presented > 0 && crate::world_drawn_for().is_some()
++            && !crate::pipeline::startup_active()).then(|| presented as f32 / seconds);
++        crate::pipeline::set_frame_pressure(pressure.update(rate));
+         let result = std::panic::catch_unwind(|| {
+             if presented == 0 {
+                 // Nothing presented: nothing to draw on, nothing queried.
+@@ -1717,7 +1722,7 @@ mod tests {
+         }
+         let cap_tip = |cap| Diagnosis::FrameCap { cap }.limiter().unwrap().tip.unwrap();
+         assert_eq!(cap_tip(60), "Raise the frame rate limit in F10");
+-        for cap in [HIGHEST_CAP, 240] {
++        for cap in [HIGHEST_CAP, HIGHEST_CAP + 1] {
+             assert!(!cap_tip(cap).starts_with("Raise"));
+         }
+     }
+diff --git a/crates/larp-gpu/src/overlay/perf.rs b/crates/larp-gpu/src/overlay/perf.rs
+index 455a8e4..b82e21d 100644
+--- a/crates/larp-gpu/src/overlay/perf.rs
++++ b/crates/larp-gpu/src/overlay/perf.rs
+@@ -463,7 +463,7 @@ mod sampler {
+                 last: now,
+                 times: VecDeque::with_capacity(GRAPH_MAX + 1),
+                 times_ms: 0.0,
+-                minute: VecDeque::new(),
++                minute: VecDeque::with_capacity(60 * 120 + 1),
+                 minute_ms: 0.0,
+                 refreshed: None,
+                 presents: VecDeque::with_capacity(PRESENT_SAMPLES + 1),
+diff --git a/crates/larp-gpu/src/pipeline.rs b/crates/larp-gpu/src/pipeline.rs
+index 60fac3c..43dfb30 100644
+--- a/crates/larp-gpu/src/pipeline.rs
++++ b/crates/larp-gpu/src/pipeline.rs
+@@ -1414,6 +1414,7 @@ mod created;
+ pub(crate) mod host;
+ pub(crate) mod samplers;
+ mod make;
++pub(crate) use make::set_frame_pressure;
+ mod manifest;
+ 
+ pub use host::compiler_guard::with_offline_shader;
+diff --git a/crates/larp-gpu/src/pipeline/make.rs b/crates/larp-gpu/src/pipeline/make.rs
+index c90c19e..31a7935 100644
+--- a/crates/larp-gpu/src/pipeline/make.rs
++++ b/crates/larp-gpu/src/pipeline/make.rs
+@@ -2979,6 +2979,18 @@ impl Work {
+     }
+ }
+ 
++static FRAME_PRESSURE: AtomicBool = AtomicBool::new(false);
++
++pub(crate) fn set_frame_pressure(active: bool) {
++    if FRAME_PRESSURE.load(Ordering::Relaxed) == active { return; }
++    // Serialize with the wait below so restored capacity cannot miss its wake.
++    let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
++    FRAME_PRESSURE.store(active, Ordering::Relaxed);
++    for work in [Work::Any, Work::Requested, Work::Parked] {
++        work.signal().notify_all();
++    }
++}
++
+ fn set_worker_phase(flag: &AtomicBool, active: bool) {
+     // Reclassify sleepers under the same lock as the eligibility check and wait.
+     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+@@ -3173,7 +3185,11 @@ fn next<'a>(
+                 .unwrap_or_else(|e| e.into_inner()).0;
+             continue;
+         }
+-        let work = Work::for_worker(worker, cap, req_cap, bulk);
++        // Keep the full requested lane and all startup workers. Only
++        // speculative compilations yield to gameplay under pressure.
++        let preload_cap = crate::kinetix_schedule::preload_workers(
++            cap, bulk, FRAME_PRESSURE.load(Ordering::Relaxed));
++        let work = Work::for_worker(worker, preload_cap, req_cap, bulk);
+         // At phase creation HOLD may have cleared. Only workers eligible
+         // to pop a preload can wait here or consume a compute notification.
+         if matches!(work, Work::Any) && crate::drivercache::pressure_check_pending()
