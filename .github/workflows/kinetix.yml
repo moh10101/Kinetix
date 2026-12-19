@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [kinetix-test-110]
-    paths: ['.github/workflows/kinetix.yml','kinetix113/**']
+    paths: ['.github/workflows/kinetix.yml','kinetix114/**']
 permissions:
   contents: read
 jobs:
@@ -28,13 +28,13 @@ jobs:
           node-version: '24'
       - name: Apply Kinetix changes and archive matching source
         run: |
-          $patch = Join-Path $PWD 'kinetix113/base.patch'
+          $patch = Join-Path $PWD 'kinetix114/base.patch'
           [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
           git -C Kinetix -c core.autocrlf=true apply --ignore-space-change --whitespace=error $patch
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           git -C Kinetix add -u
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          git -C Kinetix -c user.name=Kinetix -c user.email=build@localhost commit -m "Kinetix v1.13"
+          git -C Kinetix -c user.name=Kinetix -c user.email=build@localhost commit -m "Kinetix v1.14"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           git -C Kinetix archive --format=zip --prefix=Kinetix/ -o ../Kinetix-fixed-source.zip HEAD
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -48,6 +48,13 @@ jobs:
           npm install --global pnpm@11.21.0
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           rustup show active-toolchain
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Test frame timing and population controls
+        working-directory: Kinetix
+        run: |
+          rustc --edition 2024 --test crates/larp-hle/src/population.rs -o "$env:RUNNER_TEMP/population-tests.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP/population-tests.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Test launcher
         working-directory: Kinetix/launcher
@@ -64,7 +71,7 @@ jobs:
           $zips = @(Get-ChildItem Kinetix/dist -Recurse -Filter Kinetix-Windows-x64.zip)
           if ($zips.Count -ne 1) { throw 'Expected one verified Kinetix package' }
           New-Item -ItemType Directory -Path packages | Out-Null
-          foreach ($item in 'Kinetix-v1.13-Setup.exe','Kinetix-Windows-x64.zip','SHA256SUMS.txt') {
+          foreach ($item in 'Kinetix-v1.14-Setup.exe','Kinetix-Windows-x64.zip','SHA256SUMS.txt') {
             Copy-Item -LiteralPath (Join-Path $zips[0].DirectoryName $item) -Destination packages -ErrorAction Stop
           }
           Expand-Archive -LiteralPath $zips[0].FullName -DestinationPath player
@@ -75,7 +82,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: Kinetix-v1.13-install
+          name: Kinetix-v1.14-install
           path: packages/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
