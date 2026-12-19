@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main, kinetix-test-110]
-    paths: ['.github/workflows/kinetix.yml', 'source/**', 'patches/**', 'engine/**']
+    paths: ['.github/workflows/kinetix.yml', 'source/**', 'patches/**', 'engine/**', 'performance/**']
 permissions:
   contents: read
 jobs:
@@ -83,6 +83,10 @@ jobs:
           [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
           git -C $work -c core.autocrlf=false apply --whitespace=error $patch
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $patch = Join-Path $PWD 'performance/recovery-112.patch'
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
+          git -C $work -c core.autocrlf=false apply --whitespace=error $patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Move-Item $work Kinetix
           tar.exe -a -cf Kinetix-fixed-source.zip Kinetix
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -123,7 +127,7 @@ jobs:
           $zips = @(Get-ChildItem Kinetix/dist -Recurse -Filter Kinetix-Windows-x64.zip)
           if ($zips.Count -ne 1) { throw 'Expected one verified Kinetix package' }
           New-Item -ItemType Directory -Path packages | Out-Null
-          foreach ($item in 'Kinetix-v1.11-Setup.exe','Kinetix-Windows-x64.zip','SHA256SUMS.txt') {
+          foreach ($item in 'Kinetix-v1.12-Setup.exe','Kinetix-Windows-x64.zip','SHA256SUMS.txt') {
             Copy-Item -LiteralPath (Join-Path $zips[0].DirectoryName $item) -Destination packages -ErrorAction Stop
           }
           Expand-Archive -LiteralPath $zips[0].FullName -DestinationPath player
@@ -146,7 +150,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: Kinetix-v1.11-install
+          name: Kinetix-v1.12-install
           path: packages/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
