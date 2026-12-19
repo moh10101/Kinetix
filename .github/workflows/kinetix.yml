@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main, kinetix-test-110]
-    paths: ['.github/workflows/kinetix.yml', 'source/**', 'patches/**']
+    paths: ['.github/workflows/kinetix.yml', 'source/**', 'patches/**', 'engine/**']
 permissions:
   contents: read
 jobs:
@@ -79,9 +79,11 @@ jobs:
           [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
           git -C $work -c core.autocrlf=false apply --whitespace=error $patch
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Move-Item $work Kinetix
-          tar.exe -a -cf Kinetix-fixed-source.zip Kinetix
+          $patch = Join-Path $PWD 'engine/streaming-111.patch'
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
+          git -C $work -c core.autocrlf=false apply --whitespace=error $patch
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Move-Item $work Kinetix
       - name: Prepare build tools
         working-directory: Kinetix
         run: |
@@ -101,6 +103,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\test_capture.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Set-Content -Path test_ranges.rs -Value '#[path="crates/larp-gpu/src/detile_ranges.rs"] mod detile_ranges;'
+          rustc --edition 2021 -O --test test_ranges.rs -o test_ranges.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\test_ranges.exe --nocapture --test-threads=1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Set-Location launcher
           pnpm install --frozen-lockfile
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -114,7 +121,7 @@ jobs:
           $zips = @(Get-ChildItem Kinetix/dist -Recurse -Filter Kinetix-Windows-x64.zip)
           if ($zips.Count -ne 1) { throw 'Expected one verified Kinetix package' }
           New-Item -ItemType Directory -Path packages | Out-Null
-          foreach ($item in 'Kinetix-v1.10-Setup.exe','Kinetix-Windows-x64.zip','SHA256SUMS.txt') {
+          foreach ($item in 'Kinetix-v1.11-Setup.exe','Kinetix-Windows-x64.zip','SHA256SUMS.txt') {
             Copy-Item -LiteralPath (Join-Path $zips[0].DirectoryName $item) -Destination packages -ErrorAction Stop
           }
           Expand-Archive -LiteralPath $zips[0].FullName -DestinationPath player
@@ -135,19 +142,3 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\player\KinetixCore.exe --version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Kinetix-v1.10-install
-          path: packages/
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Kinetix-Windows-x64
-          path: player/
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Kinetix-corresponding-source
-          path: Kinetix-fixed-source.zip
-          if-no-files-found: error
-
