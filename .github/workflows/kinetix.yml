@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [kinetix-test-110]
-    paths: ['.github/workflows/kinetix.yml','build113/**']
+    paths: ['.github/workflows/kinetix.yml','kinetix113/**']
 permissions:
   contents: read
 jobs:
@@ -23,8 +23,63 @@ jobs:
           ref: da4549a766325faecbd58d7c0b830b1614d2b44b
           path: Kinetix
           persist-credentials: false
-      - run: git -C Kinetix archive --format=zip -o ../upstream.zip HEAD
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Apply Kinetix changes and archive matching source
+        run: |
+          $patch = Join-Path $PWD 'kinetix113/base.patch'
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace("`r`n","`n"))
+          git -C Kinetix -c core.autocrlf=true apply --ignore-space-change --whitespace=error $patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git -C Kinetix add -u
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git -C Kinetix -c user.name=Kinetix -c user.email=build@localhost commit -m "Kinetix v1.13"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git -C Kinetix archive --format=zip --prefix=Kinetix/ -o ../Kinetix-fixed-source.zip HEAD
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Prepare build tools
+        working-directory: Kinetix
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+            choco install nsis --yes --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          npm install --global pnpm@11.21.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup show active-toolchain
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Test launcher
+        working-directory: Kinetix/launcher
+        run: |
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build and verify Windows release
+        working-directory: Kinetix
+        run: .\scripts\build-release.ps1
+      - name: Verify package
+        run: |
+          $zips = @(Get-ChildItem Kinetix/dist -Recurse -Filter Kinetix-Windows-x64.zip)
+          if ($zips.Count -ne 1) { throw 'Expected one verified Kinetix package' }
+          New-Item -ItemType Directory -Path packages | Out-Null
+          foreach ($item in 'Kinetix-v1.13-Setup.exe','Kinetix-Windows-x64.zip','SHA256SUMS.txt') {
+            Copy-Item -LiteralPath (Join-Path $zips[0].DirectoryName $item) -Destination packages -ErrorAction Stop
+          }
+          Expand-Archive -LiteralPath $zips[0].FullName -DestinationPath player
+          foreach ($name in 'Kinetix.exe','vodka.exe','shader-replace') {
+            if (!(Test-Path -LiteralPath "player/$name")) { throw "Missing $name" }
+          }
+          .\player\vodka.exe --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: pinned-upstream
-          path: upstream.zip
+          name: Kinetix-v1.13-install
+          path: packages/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kinetix-corresponding-source
+          path: Kinetix-fixed-source.zip
+          if-no-files-found: error
