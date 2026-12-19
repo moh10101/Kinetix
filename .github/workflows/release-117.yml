@@ -1,0 +1,61 @@
+name: Publish Kinetix v1.17
+on:
+  push:
+    branches: [kinetix-test-110]
+    paths: ['.github/workflows/release-117.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  release:
+    if: github.repository == 'moh10101/Kinetix'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: moh10101/Kinetix
+    steps:
+      - name: Verify and publish existing Windows packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          target=fcd1ab63ec35ed3986da0a12fbdda1ba635511ac
+          if gh release view v1.17 >/dev/null 2>&1; then
+            echo "Release already exists"
+            exit 1
+          fi
+          gh release list --limit 4
+          gh run download 50509858522 -n Kinetix-v1.17-install -D packages
+          gh run download 50509858522 -n Kinetix-corresponding-source -D source
+          cd packages
+          mv ../source/Kinetix-fixed-source.zip Kinetix-v1.17-build-source.zip
+          cat >SHA256SUMS.txt <<'SUMS'
+          5aa80a1b29e3598f164b5ffeb0587d0104bcfe908e614d58f9c7bd48ac20bd05  Kinetix-Windows-x64.zip
+          cd02a5bde4d16a331051c589f9a3ee071c0e3d7652d71b3e64605c8bbcafe91e  Kinetix-v1.17-Setup.exe
+          c2b106b0e0883b9e17dc2b234300016e517418e7166b3592bea76a7a0957fba2  Kinetix-v1.17-build-source.zip
+          SUMS
+          sha256sum --check SHA256SUMS.txt
+          cat >notes.md <<'NOTES'
+          ## Kinetix v1.17 for Windows x64
+
+          **Download Kinetix-v1.17-Setup.exe** for a per-user installation. For portable use, extract the entire Kinetix-Windows-x64.zip into a new folder and run Kinetix.exe. Keep your saves and check your data folder before launching. Game files and proprietary runtimes are separate.
+
+          ### Changes
+          - Prioritizes textures needed by the current frame while keeping older requests moving.
+          - Reduces background shader compilation during slow gameplay while keeping workers available for requested shaders.
+          - Preserves selected graphics settings on Series S, Series X and PS5 Pro. Includes Real FPS and DLSS 4× options on supported hardware.
+
+          Both Windows builds passed the automated checks. Gameplay FPS and stuttering improvements have not been verified on player hardware.
+
+          Use Kinetix-v1.17-build-source.zip for the full corresponding source. SHA256SUMS.txt covers all three packages.
+
+          [Windows build and checks](https://github.com/moh10101/Kinetix/actions/runs/50509858522)
+          NOTES
+          gh release create v1.17 --target "$target" --title "Kinetix v1.17 – Windows x64" --notes-file notes.md --latest Kinetix-v1.17-Setup.exe Kinetix-Windows-x64.zip Kinetix-v1.17-build-source.zip SHA256SUMS.txt
+          gh release view v1.17 --json url,isDraft,isPrerelease,assets --jq '{url,isDraft,isPrerelease,files:[.assets[].name]}'
+          gh api repos/moh10101/Kinetix/releases/latest --jq .tag_name
+          mkdir verify
+          gh release download v1.17 -D verify
+          cd verify
+          cmp ../SHA256SUMS.txt SHA256SUMS.txt
+          sha256sum -c ../SHA256SUMS.txt
