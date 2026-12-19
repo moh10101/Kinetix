@@ -20,6 +20,33 @@ index 75664af..e2456ae 100644
          for c in def.choices {
              assert_eq!(c.text.parse::<f64>().unwrap(), c.value);
              assert_eq!(c.value.fract(), 0.0);
+diff --git a/crates/larp-gpu/src/heaps.rs b/crates/larp-gpu/src/heaps.rs
+index 6e441d7..3df49a2 100644
+--- a/crates/larp-gpu/src/heaps.rs
++++ b/crates/larp-gpu/src/heaps.rs
+@@ -369,6 +369,12 @@ fn upload_spares(ram: bool, headroom: Option<(u64, u64)>, video: Option<[u64; 4]
+         return 0; // Preserve the shared video memory budget guard.
+     }
+     if !ram {
++        // Keep one warm upload heap on tight commit budgets without
++        // evicting the pager cache. Reopen the reserve after recovery.
++        let threshold = if previous < UPLOAD_LIMIT { 5u64 << 30 } else { 4u64 << 30 };
++        if headroom.is_some_and(|(commit, _)| commit < threshold) {
++            return 1;
++        }
+         return UPLOAD_LIMIT;
+     }
+     // Match the pipeline workers' critical floor. A failed sample must
+@@ -988,6 +994,9 @@ mod tests {
+         for previous in [true, false] {
+             assert_eq!(ram_pressure(previous, None), previous);
+         }
++        assert_eq!(upload_spares(false, Some((4 * gib - 1, 8 * gib)), None, UPLOAD_LIMIT), 1);
++        assert_eq!(upload_spares(false, Some((4 * gib, 8 * gib)), None, 1), 1);
++        assert_eq!(upload_spares(false, Some((5 * gib, 8 * gib)), None, 1), UPLOAD_LIMIT);
+         assert_eq!(upload_spares(true, None, None, 0), 0);
+         assert_eq!(upload_spares(true, None, None, 1), 1);
+         assert_eq!(upload_spares(false, None, Some([0, 0, 100, 76]), 1), 0);
 diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
 index 9b57c63..0c9678b 100644
 --- a/crates/larp-gpu/src/host.rs
@@ -40,6 +67,24 @@ index 9b57c63..0c9678b 100644
      let usable = adapters.into_iter().filter_map(|(adapter, desc)| {
          match checked_device(&adapter, desc.VendorId, usage) {
              Ok((device, integrated)) => Some(((device, adapter, desc), integrated)),
+diff --git a/crates/larp-gpu/src/mips.rs b/crates/larp-gpu/src/mips.rs
+index 7abbd66..89982d5 100644
+--- a/crates/larp-gpu/src/mips.rs
++++ b/crates/larp-gpu/src/mips.rs
+@@ -3442,10 +3442,9 @@ const STAGED_MAX: u64 = 256 << 20;
+ static STAGED: AtomicUsize = AtomicUsize::new(0);
+ 
+ fn staged_cap() -> usize {
+-    crate::host::available_physical_ram()
+-        .into_iter()
+-        .chain(crate::host::available_commit_headroom())
+-        .min()
++    // Read both limits in one OS snapshot per staging request.
++    crate::pipeline::avail_memory_headroom()
++        .map(|(commit, physical)| commit.min(physical))
+         .map_or(0, |free| (free / 8).min(STAGED_MAX) as usize)
+ }
+ 
 diff --git a/crates/larp-gpu/src/overlay/advisor.rs b/crates/larp-gpu/src/overlay/advisor.rs
 index 02adeee..7878f73 100644
 --- a/crates/larp-gpu/src/overlay/advisor.rs
@@ -346,7 +391,7 @@ index 8ff35c3..64fe971 100644
    perf_alerts: [
      { value: 'auto', label: 'Auto', matches: ['default', 'auto'] },
 diff --git a/launcher/src/graphics-presets.ts b/launcher/src/graphics-presets.ts
-index 9c181d3..4142f3a 100644
+index 9c181d3..a41bff1 100644
 --- a/launcher/src/graphics-presets.ts
 +++ b/launcher/src/graphics-presets.ts
 @@ -11,6 +11,8 @@ export type GraphicsPreset = {
@@ -384,7 +429,7 @@ index 9c181d3..4142f3a 100644
 +    })
      for (const key of pins) delete settings[key]
 -    return { ...profile, launch: fg.launch, settings }
-+    return { ...profile, launch: profile.id === 'kinetix' ? { allowTearing: true, useMfgUnlocker: false, lazyPipelines: false } : fg.launch, settings }
++    return { ...profile, launch: profile.id === 'kinetix' ? { allowTearing: true, useMfgUnlocker: false, lazyPipelines: false, prepareMode: 'full' as const } : fg.launch, settings }
    })
  }
  
@@ -720,7 +765,7 @@ index 927b331..e3bec6c 100644
    if (updateBusy() || document.querySelector('dialog.version-picker')) return
    const dialog = document.createElement('dialog')
 diff --git a/launcher/tests/graphics-presets.test.mjs b/launcher/tests/graphics-presets.test.mjs
-index e1335de..d117347 100644
+index e1335de..3400b59 100644
 --- a/launcher/tests/graphics-presets.test.mjs
 +++ b/launcher/tests/graphics-presets.test.mjs
 @@ -270,7 +270,7 @@ test('Graphics shows the active preset, gated Pro and a profile-scoped one-step
@@ -732,15 +777,18 @@ index e1335de..d117347 100644
    app.hardware.vramBytes = 11.49 * 2 ** 30
    assert.doesNotMatch(app.renderConsoleProfileControl(), /data-seg-value="ps5-pro"[^>]*disabled/)
    assert.doesNotMatch(app.renderConsoleProfileControl(), /quick-hint/)
-@@ -395,3 +395,19 @@ test('Graphics distinguishes queued, installing and manual DLSS and updates only
+@@ -395,3 +395,24 @@ test('Graphics distinguishes queued, installing and manual DLSS and updates only
    s.runtimeAuto = { manages: () => false, queuedIds: [] }
    assert.match(s.renderDlssRuntimeCallouts(), /data-runtime="dlss"/)
  })
 +
 +test('Kinetix clears old caps and overrides while keeping stock tiers available', () => {
 +  const app = fixture('blackwell')
++  Object.assign(app.config.launch, { prepareMode: 'fast', lazyPipelines: true })
 +  Object.assign(app.values, {frame_rate:'30', frame_generation:'2x', dark_edges:'off'})
 +  app.applyGraphicsPreset('kinetix')
++  assert.equal(app.config.launch.prepareMode, 'full')
++  assert.equal(app.config.launch.lazyPipelines, false)
 +  assert.equal(app.values.frame_rate, '1000')
 +  assert.equal(app.values.frame_generation, 'off')
 +  assert.equal(app.values.dark_edges, undefined)
@@ -749,6 +797,8 @@ index e1335de..d117347 100644
 +  assert.equal(app.config.launch.allowTearing, true)
 +  assert.equal(app.graphicsPresets().length, 4)
 +  app.undoGraphicsPreset()
++  assert.equal(app.config.launch.prepareMode, 'fast')
++  assert.equal(app.config.launch.lazyPipelines, true)
 +  assert.equal(app.values.frame_rate, '30')
 +  assert.equal(app.values.frame_generation, '2x')
 +})
