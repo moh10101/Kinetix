@@ -1,0 +1,56 @@
+name: Publish Kinetix v1.11
+on:
+  push:
+    branches: [kinetix-test-110]
+    paths: ['.github/workflows/release-111.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  release:
+    if: github.repository == 'moh10101/Kinetix'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: moh10101/Kinetix
+    steps:
+      - name: Verify and publish existing Windows packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          target=cc73e5197542c76b001eca428b32725fea185db5
+          if gh release view v1.11 >/dev/null 2>&1; then
+            echo "Release already exists"
+            exit 1
+          fi
+          gh release list --limit 4
+          gh run download 50473841451 -n Kinetix-v1.11-install -D packages
+          gh run download 50473841451 -n Kinetix-corresponding-source -D source
+          cd packages
+          mv ../source/Kinetix-fixed-source.zip Kinetix-v1.11-build-source.zip
+          cat >SHA256SUMS.txt <<'SUMS'
+          33068d9ba1a2cc093a0fe97b3599d2d0ba186ee1f3f10b8a3ac8f7356791383e  Kinetix-Windows-x64.zip
+          9feed27bf8412fedfa161d14320e3ef55dc4d9fa23a49f7fc39335eaa91f5fa8  Kinetix-v1.11-Setup.exe
+          3aa1115505036365591616eb3a31da956cba1ed54c2a0a08bf8fe3b1795c5bfb  Kinetix-v1.11-build-source.zip
+          SUMS
+          sha256sum --check SHA256SUMS.txt
+          cat >notes.md <<'NOTES'
+          ## Kinetix v1.11 for Windows x64
+
+          **Download Kinetix-v1.11-Setup.exe** for a per-user installation. For portable use, extract the entire Kinetix-Windows-x64.zip into a new folder and run Kinetix.exe. Keep your saves and check your data folder before launching. Game files and proprietary runtimes are separate.
+
+          ### Texture streaming
+          - Reuses texture command buffers and avoids copying commands into temporary batches.
+          - Reduces reference counting during large texture uploads.
+          - Skips sorting ordered, non-overlapping GPU upload ranges.
+
+          Both Windows builds passed the automated checks. Gameplay FPS and stuttering improvements have not been verified on player hardware.
+
+          Use Kinetix-v1.11-build-source.zip for the full corresponding source. SHA256SUMS.txt covers all three packages.
+
+          [Windows build and checks](https://github.com/moh10101/Kinetix/actions/runs/50473841451)
+          NOTES
+          gh release create v1.11 --target "$target" --title "Kinetix v1.11 – Windows x64" --notes-file notes.md --latest Kinetix-v1.11-Setup.exe Kinetix-Windows-x64.zip Kinetix-v1.11-build-source.zip SHA256SUMS.txt
+          gh release view v1.11 --json url,isDraft,isPrerelease,assets --jq '{url,isDraft,isPrerelease,files:[.assets[].name]}'
+          gh api repos/moh10101/Kinetix/releases/latest --jq .tag_name
