@@ -1,0 +1,111 @@
+name: Kinetix Windows comparison
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/compare-kinetix.yml', 'comparison/patches/**']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        # upstream = untouched VODKA 0.8.1 (performance baseline)
+        # engine   = upstream + Kinetix engine changes only
+        # full     = engine + Kinetix launcher
+        variant: [upstream, engine, full]
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: skuza-oss/vodka
+          ref: da4549a766325faecbd58d7c0b830b1614d2b44b   # v0.8.1
+          path: src
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify benchmark comparison with synthetic frame intervals
+        run: .\comparison\scripts\Kinetix-Bench.ps1 -SelfTest -OutDir $env:RUNNER_TEMP
+      - name: Apply patches for this variant
+        run: |
+          $v = '${{ matrix.variant }}'
+          $list = @()
+          if ($v -in 'engine','full') { $list += 'engine.patch' }
+          if ($v -eq 'full') { $list += 'launcher.patch' }
+          foreach ($p in $list) {
+            $f = Join-Path $PWD "comparison/patches/$p"
+            [IO.File]::WriteAllText($f, [IO.File]::ReadAllText($f).Replace("`r`n","`n"))
+            git -C src -c core.autocrlf=true apply --ignore-space-change --whitespace=error $f
+            if ($LASTEXITCODE) { throw "Patch $p failed" }
+          }
+          # Packaging only. Pin the same validated Windows SDK shader pack on all arms.
+          $pin = 'src/launcher/src-tauri/src/pcsetup.rs'
+          $expected = 'a7bf83d78e3401f0bcdf73e1e8495a4c6999fb7a11979f65966ebb2c4fde5b22'
+          $code = [IO.File]::ReadAllText($pin).Replace('07c01fdb1554eda6d3cd1116d094bc9f6fa619722bcd6c1bfff40d2850d57ebf',$expected)
+          if (!$code.Contains($expected)) { throw 'Unknown shader pack' }
+          [IO.File]::WriteAllText($pin,$code)
+          git -C src add -A
+          git -C src -c user.name=Kinetix -c user.email=build@localhost commit -q --allow-empty -m "Kinetix v1.00 ($v)"
+          git -C src archive --format=zip --prefix=Kinetix-src/ -o ../Kinetix-v1.00-$v-source.zip HEAD
+      - name: Prepare build tools
+        working-directory: src
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis --yes --no-progress }
+          npm install --global pnpm@11.21.0
+          rustup show active-toolchain
+      - name: Engine unit tests
+        if: matrix.variant != 'upstream'
+        working-directory: src
+        run: |
+          foreach ($t in 'kinetix_staging','kinetix_schedule') {
+            $module = (Resolve-Path "crates/larp-gpu/src/$t.rs").Path.Replace("\","/")
+            Set-Content "$env:RUNNER_TEMP/test.rs" ('#[path="' + $module + '"] mod subject;')
+            rustc --edition 2024 --test "$env:RUNNER_TEMP/test.rs" -o "$env:RUNNER_TEMP/$t.exe"
+            if ($LASTEXITCODE) { throw "compile $t failed" }
+            & "$env:RUNNER_TEMP/$t.exe"
+            if ($LASTEXITCODE) { throw "tests $t failed" }
+          }
+      - name: Launcher tests
+        if: matrix.variant == 'full'
+        working-directory: src/launcher
+        run: |
+          pnpm install --frozen-lockfile
+          npm test
+          if ($LASTEXITCODE) { throw 'launcher tests failed' }
+      - name: Build release
+        working-directory: src
+        run: .\scripts\build-release.ps1
+      - name: Collect, verify, checksum
+        run: |
+          $v = '${{ matrix.variant }}'
+          $name = if ($v -eq 'full') { 'Kinetix-Windows-x64.zip' } else { 'vodka-win64.zip' }
+          $launcher = if ($v -eq 'full') { 'Kinetix.exe' } else { 'vodka-launcher.exe' }
+          $zip = Get-ChildItem src/dist -Recurse -Filter $name | Select-Object -First 1
+          $setup = Get-ChildItem src/dist -Recurse -Filter *Setup.exe | Select-Object -First 1
+          if (-not $zip -or -not $setup) { throw 'Build outputs missing' }
+          New-Item -ItemType Directory out | Out-Null
+          $v = '${{ matrix.variant }}'
+          Copy-Item $zip.FullName "out/Kinetix-v1.00-$v-Windows-x64.zip"
+          Copy-Item $setup.FullName "out/Kinetix-v1.00-$v-Setup.exe"
+          Copy-Item "Kinetix-v1.00-$v-source.zip" out/
+          Expand-Archive $zip.FullName player
+          foreach ($n in 'vodka.exe','shader-replace',$launcher) { if (!(Test-Path "player/$n")) { throw "Missing $n" } }
+          & .\player\vodka.exe --version
+          if ($LASTEXITCODE) { throw 'vodka.exe --version failed' }
+          Copy-Item comparison/scripts/Kinetix-Bench.ps1,comparison/tools/Kinetix-Report.html,comparison/README.md out/
+          Get-ChildItem out -File | Get-FileHash -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content out/SHA256SUMS-$v.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kinetix-v1.00-${{ matrix.variant }}
+          path: out/
+          if-no-files-found: error
