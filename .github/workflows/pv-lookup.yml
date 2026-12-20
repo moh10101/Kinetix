@@ -1,0 +1,19 @@
+name: Kinetix PV lookup test
+on:
+  push:
+    paths: ['.github/workflows/pv-lookup.yml']
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  lookup:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: pwsh
+        run: |
+          rustc -O --edition 2024 comparison/pv/time.rs -o lookup.exe
+          if ($LASTEXITCODE) { throw 'compile failed' }
+          .\lookup.exe
