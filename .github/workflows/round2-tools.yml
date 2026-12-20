@@ -1,0 +1,26 @@
+name: Round 2 capture checks
+on:
+  push:
+    branches: [main]
+    paths: ['comparison/Round2.ps1', '.github/workflows/round2-tools.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise offline comparison and packaging in Windows PowerShell
+        working-directory: comparison
+        shell: powershell
+        run: |
+          Copy-Item scripts/Kinetix-Bench.ps1,tools/Kinetix-Report.html .
+          .\Round2.ps1 -SelfTest
+      - name: Check official PresentMon release metadata
+        shell: pwsh
+        run: |
+          $r = Invoke-RestMethod https://api.github.com/repos/GameTechDev/PresentMon/releases/latest
+          $r.assets | Select-Object name,digest
