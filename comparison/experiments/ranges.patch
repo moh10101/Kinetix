@@ -1,0 +1,20 @@
+--- a/crates/larp-gpu/src/mips.rs
++++ b/crates/larp-gpu/src/mips.rs
+@@ -1353,8 +1353,15 @@
+         *last.get_mut() = to;
+         return (to - from, false);
+     }
+-    let joined: Vec<(usize, usize)> =
+-        landed.range(..=to).rev().take_while(|&(_, &end)| end >= from).map(|(&s, &e)| (s, e)).collect();
++    // Keep the first two touching ranges inline. A read bridging two runs
++    // needs no temporary heap buffer. Preserve descending order on overflow.
++    let mut hits = landed.range(..=to).rev()
++        .take_while(|&(_, &end)| end >= from)
++        .map(|(&s, &e)| (s, e));
++    let first = hits.next();
++    let second = hits.next();
++    let rest: Vec<_> = hits.collect();
++    let joined = first.into_iter().chain(second).chain(rest);
+     let (mut start, mut end, mut before, mut twice) = (from, to, 0, false);
+     for (s, e) in joined {
+         landed.remove(&s);
