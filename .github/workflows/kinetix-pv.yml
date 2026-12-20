@@ -1,0 +1,68 @@
+name: Kinetix PV Windows
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/kinetix-pv.yml','comparison/pv/kinetix-pv.patch']
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: skuza-oss/vodka
+          ref: da4549a766325faecbd58d7c0b830b1614d2b44b
+          path: src
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Apply isolated Kinetix changes
+        run: |
+          $p = (Resolve-Path comparison/pv/kinetix-pv.patch).Path
+          [IO.File]::WriteAllText($p, [IO.File]::ReadAllText($p).Replace("`r`n","`n"))
+          git -C src -c core.autocrlf=true apply --ignore-space-change $p
+          if ($LASTEXITCODE) {throw 'patch failed'}
+          Copy-Item comparison/pv/fast_hash.rs src/crates/larp-gpu/src/pipeline/
+          $pin = 'src/launcher/src-tauri/src/pcsetup.rs'
+          $expected = 'a7bf83d78e3401f0bcdf73e1e8495a4c6999fb7a11979f65966ebb2c4fde5b22'
+          $code = [IO.File]::ReadAllText($pin).Replace('07c01fdb1554eda6d3cd1116d094bc9f6fa619722bcd6c1bfff40d2850d57ebf',$expected)
+          if (!$code.Contains($expected)) {throw 'unknown shader pack'}
+          [IO.File]::WriteAllText($pin,$code)
+          git -C src add -A
+          git -C src -c user.name=Kinetix -c user.email=build@localhost commit -m "Kinetix PV on 0.8.1"
+          if ($LASTEXITCODE) {throw 'commit failed'}
+          mkdir out
+          git -C src archive --format=zip --prefix=Kinetix-src/ -o ../out/Kinetix-PV-source.zip HEAD
+          if ($LASTEXITCODE) {throw 'source archive failed'}
+      - name: Compile x64 runtime and launcher
+        working-directory: src
+        run: |
+          npm install --global pnpm@11.21.0
+          if ($LASTEXITCODE) {throw 'pnpm failed'}
+          .\scripts\build-release.ps1 -SkipInstaller
+      - name: Verify Windows output
+        run: |
+          $zip = Get-ChildItem src/dist -Recurse -Filter vodka-win64.zip | Select-Object -First 1
+          Expand-Archive $zip.FullName player
+          Rename-Item player/vodka-launcher.exe Kinetix.exe
+          foreach ($n in 'vodka.exe','Kinetix.exe','shader-replace') { if (!(Test-Path "player/$n")) {throw "Missing $n"} }
+          & .\player\vodka.exe --version
+          if ($LASTEXITCODE) {throw 'runtime smoke test failed'}
+          "Kinetix PV experimental for Windows x64. Start Kinetix.exe. Use the adjacent vodka.exe. VODKA 0.8.1 with PengVIn fast_hash.rs, GPL-3.0-or-later. Full source supplied separately. No game included." | Set-Content player/Kinetix.txt
+          Compress-Archive player/* out/Kinetix-PV-Windows-x64.zip
+          Get-ChildItem out -File | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content out/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kinetix-PV-preview
+          path: out/
+          if-no-files-found: error
