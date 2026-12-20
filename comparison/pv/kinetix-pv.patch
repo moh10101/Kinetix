@@ -1,0 +1,237 @@
+--- a/crates/larp-gpu/src/pipeline.rs
++++ b/crates/larp-gpu/src/pipeline.rs
+@@ -18,6 +18,10 @@
+ 
+ #[cfg(test)]
+ mod cache_hardware;
++
++// Kinetix: PengVIn's map for in-memory BLAKE3 keys only.
++// Keep all 32 bytes for equality and retain upstream disk cache identity.
++mod fast_hash;
+ 
+ use std::borrow::Cow;
+ use std::collections::HashMap;
+@@ -136,7 +140,7 @@
+ }
+ 
+ /// Every container seen, by full content hash.
+-static SHADERS: Mutex<Option<HashMap<[u8; 32], Arc<Shader>>>> = Mutex::new(None);
++static SHADERS: Mutex<Option<fast_hash::FastMap<[u8; 32], Arc<Shader>>>> = Mutex::new(None);
+ 
+ /// For the memory lines: containers kept and their bytes, translations
+ /// kept and the bytes of their host code. None of them is ever let go.
+@@ -218,7 +222,7 @@
+ /// Replay has already hashed the full container when indexing the file.
+ fn shared_shader(stage: &'static str, full: blake3::Hash, bytes: Cow<'_, [u8]>) -> Arc<Shader> {
+     let mut shaders = SHADERS.lock().unwrap_or_else(|e| e.into_inner());
+-    match shaders.get_or_insert_with(HashMap::new).entry(*full.as_bytes()) {
++    match shaders.get_or_insert_with(fast_hash::FastMap::default).entry(*full.as_bytes()) {
+         // On a hit the guard drops before the unused replay bytes are freed.
+         Entry::Occupied(entry) => Arc::clone(entry.get()),
+         Entry::Vacant(entry) => {
+--- a/launcher/src/shell.ts
++++ b/launcher/src/shell.ts
+@@ -152,7 +152,7 @@
+     case 'Mods':
+       return t('Changes apply the next time you play.')
+     case 'Saves':
+-      return t('VODKA backs up your saves before every import or update.')
++      return t('Kinetix backs up your saves before every import or update.')
+     case 'Logs':
+       return ''
+   }
+@@ -977,7 +977,7 @@
+   listenForClose()
+   window.addEventListener('resize', fitShell)
+   void document.fonts.ready.then(fitShell)
+-  const brandMark = `<svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="588 545 360 363" width="30" height="30" aria-hidden="true" data-tauri-drag-region><g class="mark" fill="var(--accent, #ff7412)"><mask id="dawn-brand-cut" maskUnits="userSpaceOnUse" x="588" y="545" width="360" height="363"><rect x="588" y="545" width="360" height="363" fill="white"/><path fill="black" class="ink" d="M622 644Q615 621 636 621H690Q708 621 715 640L766 780L825 655Q852 585 916 612Q929 619 922 632Q858 618 835 671Q882 637 907 666Q868 655 814 716Q865 681 893 696Q853 696 798 766Q830 734 875 732L818 841Q807 861 790 861H749Q721 861 708 831Z"/></mask><path mask="url(#dawn-brand-cut)" d="M588 630Q588 545 673 545H863Q948 545 948 630V823Q948 908 863 908H673Q588 908 588 823Z"/></g></svg>`
++  const brandMark = `<svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" width="30" height="30" aria-hidden="true" data-tauri-drag-region><rect x="1" y="1" width="38" height="38" rx="10" fill="var(--accent, #ff7412)"/><path fill="#101115" d="M9 8h6v10L25 8h8L21 20l12 12h-8L15 22v10H9z"/></svg>`
+   app.innerHTML = `
+     <div class="app-frame" id="app-frame">
+       <div class="titlebar" data-tauri-drag-region>
+@@ -989,7 +989,7 @@
+       </div>
+ 
+       <header class="top" data-tauri-drag-region>
+-        <div class="brand" data-tauri-drag-region>${brandMark}<b data-tauri-drag-region>VODKA</b></div>
++        <div class="brand" data-tauri-drag-region>${brandMark}<b data-tauri-drag-region>KINETIX</b></div>
+         <nav class="nav" role="tablist" aria-label="${tx('Primary views')}">
+           <span class="slab"></span>
+           ${primary.map(id => `<button class="nv" id="tab-${id}" role="tab" data-tab="${id}" aria-controls="pane"
+--- a/launcher/index.html
++++ b/launcher/index.html
+@@ -1,9 +1,9 @@
+ <!doctype html>
+-<html lang="en" data-theme="ember">
++<html data-kinetix="pv" lang="en" data-theme="ember">
+ <head>
+   <meta charset="UTF-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+-  <title>VODKA</title>
++  <title>KINETIX</title>
+   <link rel="icon" type="image/svg+xml" href="/brand/H5-mini.svg">
+   <link rel="stylesheet" href="/boot-splash.css">
+ </head>
+@@ -11,17 +11,8 @@
+   <div id="app"></div>
+   <div id="boot-splash" class="boot-splash" aria-hidden="true" data-tauri-drag-region>
+     <div class="boot-splash-lockup">
+-      <svg class="boot-splash-mark" xmlns="http://www.w3.org/2000/svg" viewBox="588 545 360 363" width="124" height="124" aria-hidden="true">
+-        <g class="mark" fill="var(--accent, #f97316)">
+-          <mask id="dawn-splash-cut" maskUnits="userSpaceOnUse" x="588" y="545" width="360" height="363">
+-            <rect x="588" y="545" width="360" height="363" fill="white"/>
+-            <path fill="black" class="dawn-feather" d="M622 644Q615 621 636 621H690Q708 621 715 640L766 780L825 655Q852 585 916 612Q929 619 922 632Q858 618 835 671Q882 637 907 666Q868 655 814 716Q865 681 893 696Q853 696 798 766Q830 734 875 732L818 841Q807 861 790 861H749Q721 861 708 831Z"/>
+-            <path fill="black" class="dawn-water" d="M578 912H958V919H578ZM578 912H583V926H578ZM953 912H958V926H953ZM578 926H958V933.5H578ZM578 926H583V940H578ZM953 926H958V940H953Z"/>
+-          </mask>
+-          <path mask="url(#dawn-splash-cut)" class="dawn-sky" d="M588 630Q588 545 673 545H863Q948 545 948 630V823Q948 908 863 908H673Q588 908 588 823Z"/>
+-        </g>
+-      </svg>
+-      <span class="boot-splash-word">VODKA</span>
++      <svg class="boot-splash-mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" width="124" height="124" aria-hidden="true" data-tauri-drag-region><rect x="1" y="1" width="38" height="38" rx="10" fill="var(--accent, #ff7412)"/><path fill="#101115" d="M9 8h6v10L25 8h8L21 20l12 12h-8L15 22v10H9z"/></svg>
++      <span class="boot-splash-word">KINETIX</span>
+     </div>
+   </div>
+   <script type="module" src="/src/main.ts"></script>
+--- a/launcher/src-tauri/tauri.conf.json
++++ b/launcher/src-tauri/tauri.conf.json
+@@ -1,8 +1,8 @@
+ {
+   "$schema": "https://schema.tauri.app/config/2",
+-  "productName": "VODKA",
++  "productName": "Kinetix",
+   "version": "0.8.1",
+-  "identifier": "app.skuza.vodka",
++  "identifier": "app.kinetix.pv",
+   "build": {
+     "beforeDevCommand": "pnpm dev",
+     "devUrl": "http://127.0.0.1:1420",
+@@ -13,7 +13,7 @@
+     "windows": [{
+       "label": "main",
+       "create": false,
+-      "title": "VODKA",
++      "title": "Kinetix",
+       "decorations": false,
+       "width": 1040,
+       "height": 700,
+--- a/launcher/src-tauri/src/config.rs
++++ b/launcher/src-tauri/src/config.rs
+@@ -515,7 +515,8 @@
+                 "Check the VODKA core in Settings → Launcher → Folders."
+             );
+             ensure!(
+-                !name.eq_ignore_ascii_case("vodka-launcher.exe")
++                !name.eq_ignore_ascii_case("Kinetix.exe")
++                    && !name.eq_ignore_ascii_case("vodka-launcher.exe")
+                     && !name.eq_ignore_ascii_case("larp-launcher.exe"),
+                 LAUNCHER
+             );
+--- a/launcher/src-tauri/src/platform/windows/shortcut.rs
++++ b/launcher/src-tauri/src/platform/windows/shortcut.rs
+@@ -31,9 +31,9 @@
+ };
+ use anyhow::{Context, Result, ensure};
+ 
+-pub(crate) const NAME: &str = "VODKA.lnk";
+-pub(crate) const ALTERNATE: Option<&str> = Some("VODKA (quick play).lnk");
+-const PLAY: &str = "Play VODKA";
++pub(crate) const NAME: &str = "Kinetix.lnk";
++pub(crate) const ALTERNATE: Option<&str> = Some("Kinetix (quick play).lnk");
++const PLAY: &str = "Play Kinetix";
+ 
+ fn with_link<T>(action: impl FnOnce(&IShellLinkW, &IPersistFile) -> Result<T>) -> Result<T> {
+     struct Apartment;
+--- a/launcher/src/pages/first-run.ts
++++ b/launcher/src/pages/first-run.ts
+@@ -37,7 +37,7 @@
+ }
+ 
+ export function firstRunSubtitle(): string {
+-  return t('VODKA finds most things on its own.')
++  return t('Kinetix finds most things on its own.')
+ }
+ 
+ export function firstRunPlayHint(): string {
+@@ -105,12 +105,12 @@
+   const fixed = !game && facts && !facts.pickers.some(([id]) => id === key)
+   const file = game && facts?.pickers.some(([id, type]) => id === key && type === 'fileOrDirectory')
+   const path = (game && state.config.linux?.gameFile) || state.config.paths[key]
+-  const title = file ? t('Choose your game folder or file') : game ? t('Choose your game folder') : done ? t('VODKA core found') : t('VODKA core')
++  const title = file ? t('Choose your game folder or file') : game ? t('Choose your game folder') : done ? t('Kinetix core found') : t('Kinetix core')
+   const error = pathError?.key === key ? pathError.message : check.state === 'error' ? check.detail : ''
+   const detail = done
+     ? `<small><bdi dir="ltr" class="save-path">${esc(path)}</bdi>${check.version ? ' · ' + tx('Version {0}', check.version) : ''}</small>`
+     : checking ? `<small>${tx('Checking…')}</small>`
+-    : error ? '' : `<small>${file ? tx('Choose the game executable or its folder') : game ? tx('Select the folder where the game is installed.') : tx('Choose the VODKA core from your installation.')}</small>`
++    : error ? '' : `<small>${file ? tx('Choose the game executable or its folder') : game ? tx('Select the folder where the game is installed.') : tx('Choose the Kinetix core from your installation.')}</small>`
+   if (fixed && !done) {
+     return step(2, current ? 'now' : 'later', title, checking ? detail : errorLine(error || t('Check the bundled core and extract the complete archive.')),
+       facts.runtimeDir && !checking ? `<button type="button" class="btn sm" data-runner-action="repair"${runnerBlocked() ? ' disabled' : ''}>${tx('Use bundled core')}</button>` : '')
+@@ -220,7 +220,7 @@
+ 
+ export function renderFirstRunSetup(): string {
+   return `<section class="onboarding-card guided-setup" aria-labelledby="setup-title">
+-    <div class="page-head"><div><h1 id="setup-title">${tx('Set up VODKA')}</h1><p>${esc(firstRunSubtitle())}</p></div></div>
++    <div class="page-head"><div><h1 id="setup-title">${tx('Set up Kinetix')}</h1><p>${esc(firstRunSubtitle())}</p></div></div>
+     <ol class="setup-steps">
+       ${pathStep('gameDir', true)}
+       ${pathStep('larpExe', state.pathStates.gameDir.state === 'ok')}
+--- a/launcher/src/pages/play.ts
++++ b/launcher/src/pages/play.ts
+@@ -124,7 +124,7 @@
+ 
+ function playHeading(): [string, string] {
+   if (isPlaying()) return [t('Playing'), t('Changes here apply the next time you start the game. Press F10 in game to change settings now.')]
+-  if (showFirstRun()) return [t('Set up VODKA'), firstRunSubtitle()]
++  if (showFirstRun()) return [t('Set up Kinetix'), firstRunSubtitle()]
+   if (state.process?.active && state.process.kind === 'shaders') {
+     return [t('Preparing shaders'), playWhenDone()
+       ? t('The game starts when preparation finishes.')
+@@ -199,7 +199,7 @@
+ export function launchNotices(): string {
+   return `
+       <section id="crash-card" tabindex="-1" aria-labelledby="crash-title" hidden></section>
+-      <div class="update-banner" id="update-banner" role="region" aria-label="${tx('VODKA update')}" hidden></div>
++      <div class="update-banner" id="update-banner" role="region" aria-label="${tx('Kinetix update')}" hidden></div>
+       <div class="callout" id="shader-result" hidden>
+         <p class="callout-text" id="shader-result-text" role="status"></p>
+         <button type="button" class="btn sm ghost" data-action="dismiss-shader-result">${tx('Dismiss')}</button>
+--- a/launcher/src/pages/settings-launcher-rows.ts
++++ b/launcher/src/pages/settings-launcher-rows.ts
+@@ -62,8 +62,8 @@
+ 
+ function shortcutMessage(result: CreateShortcutResult | RemoveShortcutResult): string {
+   switch (result) {
+-    case 'created': return t('Shortcut "VODKA" created on the desktop')
+-    case 'updated': return t('Shortcut "VODKA" updated on the desktop')
++    case 'created': return t('Shortcut "Kinetix" created on the desktop')
++    case 'updated': return t('Shortcut "Kinetix" updated on the desktop')
+     case 'removed': return t('Desktop shortcut removed')
+     case 'absent': return t('No quick-play shortcut found')
+   }
+--- a/launcher/src/updates.ts
++++ b/launcher/src/updates.ts
+@@ -149,6 +149,7 @@
+ }
+ 
+ async function checkForUpdates(manual: boolean): Promise<void> {
++  if (document.documentElement.dataset.kinetix) { if (manual) setNotice('Kinetix PV uses separate portable builds.'); return }
+   if (state.boot?.platform?.updateMode === 'manual') return
+   if (state.updateChecking || state.updateInstalling || (!manual && state.updateInfo)) return
+   state.updateChecking = true
+@@ -230,6 +231,7 @@
+ // Fetch only on request. Keep the selected tag local to this dialog, separate
+ // from the latest-version banner and any in-flight startup update check.
+ async function showPreviousVersions(): Promise<void> {
++  if (document.documentElement.dataset.kinetix) { setNotice('Kinetix PV uses separate portable builds.'); return }
+   if (state.boot?.platform?.updateMode === 'manual') return
+   if (updateBusy() || document.querySelector('dialog.version-picker')) return
+   const dialog = document.createElement('dialog')
+@@ -294,6 +296,7 @@
+ }
+ 
+ async function installUpdate(version?: string): Promise<void> {
++  if (document.documentElement.dataset.kinetix) { setNotice('Kinetix PV uses separate portable builds.'); return }
+   if (state.boot?.platform?.updateMode === 'manual') return
+   if (state.updateInstalling) return
+   if (state.editingProfile || state.modsBusy || state.setupBusy) {
